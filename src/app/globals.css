@@ -37,3 +37,21 @@ body {
   backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.3);
 }
+
+.poker-progress-fill {
+  transform-origin: left;
+  animation: poker-progress-enter 700ms ease-out both;
+  transition: width 700ms ease-out;
+}
+
+@keyframes poker-progress-enter {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .poker-progress-fill {
+    animation: none;
+    transition: none;
+  }
+}

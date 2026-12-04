@@ -11,6 +11,38 @@ export function parseMoney(value) {
   return cents;
 }
 
+export function startTournament({ id, name = "", buyIn }, now = Date.now()) {
+  const date = new Date(now);
+  if (!Number.isFinite(date.getTime())) throw new Error("Enter a valid start time.");
+  return {
+    id,
+    name: name.trim() || "Tournament",
+    buyIn: parseMoney(buyIn),
+    payout: 0,
+    date: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`,
+    time: `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`,
+    createdAt: now,
+    startedAt: now,
+    endedAt: null,
+  };
+}
+
+export function finishTournament(record, payout, now = Date.now()) {
+  if (!Number.isFinite(record.startedAt) || record.endedAt !== null) {
+    throw new Error("This tournament is no longer in progress.");
+  }
+  if (!Number.isFinite(new Date(now).getTime()) || now < record.startedAt) {
+    throw new Error("End time must not be before the tournament start.");
+  }
+  return { ...record, payout: parseMoney(payout), endedAt: now };
+}
+
+export function formatPlayDuration(record) {
+  if (!Number.isFinite(record.startedAt) || !Number.isFinite(record.endedAt)) return null;
+  const minutes = Math.max(0, Math.floor((record.endedAt - record.startedAt) / 60000));
+  return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
+}
+
 export function summarizeSession(session, tournaments = []) {
   const buyIns = tournaments.reduce((sum, tournament) => sum + tournament.buyIn, 0);
   const payouts = tournaments.reduce((sum, tournament) => sum + tournament.payout, 0);

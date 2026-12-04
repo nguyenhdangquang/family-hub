@@ -1,6 +1,50 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseMoney, summarizeSession, formatMoney, addWithdrawal, buildBankrollTimeline, validatePlayTime } from "./poker.mjs";
+import * as poker from "./poker.mjs";
+
+test("quick add captures save time and immediately debits the buy-in", () => {
+  const now = new Date(2026, 11, 4, 23, 30).getTime();
+  const record = poker.startTournament({ id: "quick", name: "  ", buyIn: "12.50" }, now);
+  assert.equal(record.name, "Tournament");
+  assert.equal(record.startedAt, now);
+  assert.equal(record.createdAt, now);
+  assert.equal(record.endedAt, null);
+  assert.equal(record.date, "2026-12-04");
+  assert.equal(record.time, "23:30");
+  assert.equal(record.buyIn, 1250);
+  assert.equal(record.payout, 0);
+  assert.equal(summarizeSession({ startingBankroll: 10000, targetBankroll: 20000 }, [record]).balance, 8750);
+});
+
+test("finishing captures an overnight end time and credits payout without resetting the start", () => {
+  const record = poker.startTournament({ id: "quick", name: " Night game ", buyIn: "10" }, Date.UTC(2026, 11, 4, 23, 30));
+  const finished = poker.finishTournament(record, "40", Date.UTC(2026, 11, 5, 1, 5));
+  assert.equal(finished.startedAt, Date.UTC(2026, 11, 4, 23, 30));
+  assert.equal(finished.endedAt, Date.UTC(2026, 11, 5, 1, 5));
+  assert.equal(finished.name, "Night game");
+  assert.equal(finished.payout, 4000);
+  assert.equal(record.endedAt, null);
+  assert.equal(poker.formatPlayDuration(finished), "1h 35m");
+  assert.equal(summarizeSession({ startingBankroll: 10000, targetBankroll: 20000 }, [finished]).balance, 13000);
+});
+
+test("completion rejects legacy, repeated, reversed-time and malformed payout submissions", () => {
+  const record = poker.startTournament({ id: "quick", buyIn: "0" }, 100000);
+  assert.throws(() => poker.finishTournament({ buyIn: 100, payout: 0 }, "0", 200000));
+  assert.throws(() => poker.finishTournament(record, "0", 99999));
+  for (const payout of ["", "-1", "1.001"]) assert.throws(() => poker.finishTournament(record, payout, 200000));
+  const finished = poker.finishTournament(record, "0", 200000);
+  assert.throws(() => poker.finishTournament(finished, "100", 300000));
+  assert.equal(poker.formatPlayDuration(finished), "1m");
+  assert.equal(poker.formatPlayDuration(record), null);
+  assert.equal(poker.formatPlayDuration({}), null);
+});
+
+test("quick add rejects malformed buy-ins and invalid timestamps", () => {
+  for (const buyIn of ["", "-1", "1.001"]) assert.throws(() => poker.startTournament({ id: "quick", buyIn }, 100000));
+  assert.throws(() => poker.startTournament({ id: "quick", buyIn: "10" }, NaN));
+});
 
 test("parses USD amounts as integer cents without accepting malformed amounts", () => {
   assert.equal(parseMoney("10.10"), 1010);

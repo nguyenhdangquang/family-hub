@@ -5,7 +5,7 @@ import { collection, deleteDoc, doc, onSnapshot, runTransaction, setDoc } from "
 import { ArrowDownToLine, ArrowRight, Check, ChevronRight, Flag, LoaderCircle, Pencil, Plus, Spade, Target, Trash2, Trophy, Wallet, X } from "lucide-react";
 import { db } from "@/lib/firebase";
 import { cn } from "@/lib/utils";
-import { addWithdrawal, formatMoney, parseMoney, summarizeSession, validatePlayTime } from "@/lib/poker.mjs";
+import { addWithdrawal, finishTournament, formatMoney, formatPlayDuration, parseMoney, startTournament, summarizeSession, validatePlayTime } from "@/lib/poker.mjs";
 import PokerProgress, { BankrollProgress } from "@/components/PokerProgress";
 
 const inputClass = "w-full min-w-0 rounded-lg border border-border bg-white px-3 py-2.5 text-sm outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100";
@@ -18,20 +18,26 @@ function today() {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-function Modal({ title, children, onClose, busy }) {
+function Modal({ title, children, onClose, busy, destructive = false }) {
   const dialogRef = useRef(null);
   useEffect(() => {
     const dialog = dialogRef.current;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     dialog.showModal();
-    return () => dialog.close();
+    dialog.querySelector("[data-initial-focus], input")?.focus();
+    return () => {
+      dialog.close();
+      document.body.style.overflow = previousOverflow;
+    };
   }, []);
   return (
-    <dialog ref={dialogRef} aria-labelledby="poker-dialog-title" onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }} className="fixed inset-0 m-auto max-h-[85dvh] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-lg border border-border bg-white p-5 text-foreground shadow-xl backdrop:bg-black/40">
-      <div className="mb-5 flex items-center justify-between gap-3">
-        <h2 id="poker-dialog-title" className="text-lg font-semibold">{title}</h2>
-        <button type="button" title="Close dialog" aria-label="Close dialog" className={iconClass} onClick={onClose} disabled={busy}><X size={20} /></button>
-      </div>
-      {children}
+    <dialog ref={dialogRef} role={destructive ? "alertdialog" : "dialog"} aria-labelledby="poker-dialog-title" aria-describedby={destructive ? "poker-delete-description" : undefined} aria-busy={busy} onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }} className="fixed inset-0 m-auto max-h-[85dvh] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-lg border border-border bg-white p-0 text-foreground shadow-2xl backdrop:bg-black/40 backdrop:backdrop-blur-sm">
+      <header className="flex items-center justify-between gap-3 border-b border-border bg-muted/50 px-5 py-4 sm:px-6">
+        <h2 id="poker-dialog-title" className="min-w-0 break-words text-lg font-semibold">{title}</h2>
+        <button type="button" title="Close dialog" aria-label="Close dialog" className={cn(iconClass, "border border-border bg-white")} onClick={onClose} disabled={busy}><X size={18} /></button>
+      </header>
+      <div className="p-5 sm:p-6">{children}</div>
     </dialog>
   );
 }
@@ -57,6 +63,7 @@ export default function PokerPage() {
   const [sessionForm, setSessionForm] = useState(null);
   const [tournamentForm, setTournamentForm] = useState(null);
   const [withdrawalForm, setWithdrawalForm] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
 
@@ -87,9 +94,9 @@ export default function PokerPage() {
     setSessionForm(session ? { id: session.id, name: session.name, start: (session.startingBankroll / 100).toFixed(2), target: (session.targetBankroll / 100).toFixed(2) } : { name: "", start: "100", target: "1000" });
   }
 
-  function openTournament(tournament) {
+  function openTournament(tournament, completing = false) {
     setError("");
-    setTournamentForm({ sessionId: selected.id, id: tournament?.id, name: tournament?.name || "", date: tournament?.date || today(), time: tournament?.time || "", buyIn: tournament ? (tournament.buyIn / 100).toFixed(2) : "", payout: tournament ? (tournament.payout / 100).toFixed(2) : "" });
+    setTournamentForm({ sessionId: selected.id, id: tournament?.id, completing, running: tournament?.endedAt === null, timed: Number.isFinite(tournament?.startedAt), name: tournament?.name || "", date: tournament?.date || today(), time: tournament?.time || "", buyIn: tournament ? (tournament.buyIn / 100).toFixed(2) : "", payout: tournament ? (tournament.payout / 100).toFixed(2) : "0" });
   }
 
   async function saveSession(event) {
@@ -138,26 +145,29 @@ export default function PokerPage() {
     setError("");
     setSaving(true);
     try {
-      const name = tournamentForm.name.trim();
-      if (!name) throw new Error("Enter a tournament name.");
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(tournamentForm.date)) throw new Error("Enter a valid tournament date.");
-      validatePlayTime(tournamentForm.time);
-      const record = {
-        id: tournamentForm.id || crypto.randomUUID(),
-        name,
-        date: tournamentForm.date,
-        time: tournamentForm.time,
-        buyIn: parseMoney(tournamentForm.buyIn),
-        payout: parseMoney(tournamentForm.payout),
-        createdAt: Date.now(),
-      };
+      const now = Date.now();
+      let record;
+      if (!tournamentForm.id) {
+        record = startTournament({ ...tournamentForm, id: crypto.randomUUID() }, now);
+      } else if (!tournamentForm.completing) {
+        const name = tournamentForm.name.trim();
+        if (!name) throw new Error("Enter a tournament name.");
+        record = { name, buyIn: parseMoney(tournamentForm.buyIn) };
+        if (!tournamentForm.running) record.payout = parseMoney(tournamentForm.payout);
+        if (!tournamentForm.timed) {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(tournamentForm.date)) throw new Error("Enter a valid tournament date.");
+          validatePlayTime(tournamentForm.time);
+          record.date = tournamentForm.date;
+          record.time = tournamentForm.time;
+        }
+      }
       await updateTournaments(tournamentForm.sessionId, (records) => {
         if (!tournamentForm.id) return [...records, record];
-        if (!records.some((entry) => entry.id === record.id)) throw new Error("This tournament no longer exists.");
-        return records.map((entry) => entry.id === record.id ? { ...record, createdAt: entry.createdAt } : entry);
+        if (!records.some((entry) => entry.id === tournamentForm.id)) throw new Error("This tournament no longer exists.");
+        return records.map((entry) => entry.id !== tournamentForm.id ? entry : tournamentForm.completing ? finishTournament(entry, tournamentForm.payout, now) : { ...entry, ...record });
       });
       setTournamentForm(null);
-      setNotice("Tournament saved.");
+      setNotice(tournamentForm.completing ? "Tournament marked done." : tournamentForm.id ? "Tournament saved." : "Tournament started.");
     } catch (failure) {
       setError(failure.code ? "Tournament could not be saved. Check your connection and Firestore permissions." : failure.message);
     } finally {
@@ -194,15 +204,20 @@ export default function PokerPage() {
     }
   }
 
-  async function removeEntry(tournament) {
-    const message = tournament ? `Delete tournament "${tournament.name}"?` : `Delete session "${selected.name}" and all its tournament and withdrawal history?`;
-    if (!window.confirm(message)) return;
+  function removeEntry(tournament) {
+    setError("");
+    setDeleteTarget({ sessionId: selected.id, name: tournament ? tournament.name : selected.name, tournament });
+  }
+
+  async function confirmDelete() {
+    if (!deleteTarget || saving) return;
     setSaving(true);
     setError("");
     try {
-      if (tournament) await updateTournaments(selected.id, (records) => records.filter((entry) => entry.id !== tournament.id));
-      else await deleteDoc(doc(db, sessionCollection, selected.id));
-      setNotice(tournament ? "Tournament deleted." : "Session deleted.");
+      if (deleteTarget.tournament) await updateTournaments(deleteTarget.sessionId, (records) => records.filter((entry) => entry.id !== deleteTarget.tournament.id));
+      else await deleteDoc(doc(db, sessionCollection, deleteTarget.sessionId));
+      setNotice(deleteTarget.tournament ? "Tournament deleted." : "Session deleted.");
+      setDeleteTarget(null);
     } catch {
       setError("Could not delete the record. Check your connection and Firestore permissions.");
     } finally {
@@ -236,7 +251,7 @@ export default function PokerPage() {
       <div className="mx-auto max-w-7xl space-y-7 px-4 py-7 sm:px-6">
         <div role="status" aria-live="polite" className="text-sm text-emerald-700">{notice}</div>
         {loadError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{loadError}<button type="button" onClick={() => window.location.reload()} className="ml-3 underline">Retry</button></div>}
-        {error && !sessionForm && !tournamentForm && !withdrawalForm && <p role="alert" className="text-sm text-rose-700">{error}</p>}
+        {error && !sessionForm && !tournamentForm && !withdrawalForm && !deleteTarget && <p role="alert" className="text-sm text-rose-700">{error}</p>}
 
         {!loaded ? <div role="status" className="flex items-center justify-center gap-3 py-24 text-secondary"><LoaderCircle className="animate-spin" size={20} />Loading sessions...</div> : !loadError && <>
           <section aria-label="Bankroll overview" className="grid grid-cols-2 gap-x-4 gap-y-6 border-b border-border pb-7 lg:grid-cols-5">
@@ -290,12 +305,19 @@ export default function PokerPage() {
               </section>
 
               <div>
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><h3 className="font-semibold">Tournament history <span className="ml-1 text-sm font-normal text-secondary">({tournaments.length})</span></h3><button type="button" onClick={() => openTournament()} disabled={saving} className={cn(actionClass, "border border-border bg-white hover:bg-muted")}><Plus size={16} />Tournament</button></div>
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><h3 className="font-semibold">Tournament history <span className="ml-1 text-sm font-normal text-secondary">({tournaments.length})</span></h3><button type="button" onClick={() => openTournament()} disabled={saving} className={cn(actionClass, "border border-border bg-white hover:bg-muted")}><Plus size={16} />Quick add</button></div>
                 {tournaments.length === 0 ? <div className="border-y border-dashed border-border py-12 text-center text-sm text-secondary">No tournament results yet.</div> : <div className="divide-y divide-border border-y border-border">
                   {tournaments.map((tournament) => <article key={tournament.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 py-4 sm:grid-cols-[minmax(0,1fr)_minmax(180px,1fr)_auto]">
-                    <div className="min-w-0"><h4 className="break-words text-sm font-semibold">{tournament.name}</h4><time dateTime={tournament.time ? `${tournament.date}T${tournament.time}` : tournament.date} className="text-xs text-secondary">{new Date(`${tournament.date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}{tournament.time && ` at ${tournament.time}`}</time></div>
-                    <dl className="col-span-2 row-start-2 grid grid-cols-3 gap-3 text-xs sm:col-span-1 sm:col-start-2 sm:row-start-1"><div><dt className="text-secondary">Buy-in</dt><dd className="mt-1 break-words tabular-nums">{formatMoney(tournament.buyIn)}</dd></div><div><dt className="text-secondary">Payout</dt><dd className="mt-1 break-words tabular-nums">{formatMoney(tournament.payout)}</dd></div><div><dt className="text-secondary">Net</dt><dd className="mt-1 break-words font-semibold"><Net amount={tournament.payout - tournament.buyIn} /></dd></div></dl>
-                    <div className="col-start-2 row-start-1 flex sm:col-start-3"><button type="button" className={iconClass} title={`Edit ${tournament.name}`} aria-label={`Edit ${tournament.name}`} onClick={() => openTournament(tournament)} disabled={saving}><Pencil size={15} /></button><button type="button" className={cn(iconClass, "hover:text-rose-600")} title={`Delete ${tournament.name}`} aria-label={`Delete ${tournament.name}`} disabled={saving} onClick={() => removeEntry(tournament)}><Trash2 size={15} /></button></div>
+                    <div className="min-w-0">
+                      <h4 className="break-words text-sm font-semibold">{tournament.name}</h4>
+                      {Number.isFinite(tournament.startedAt) ? <div className="mt-1 space-y-1 text-xs text-secondary">
+                        <p className={tournament.endedAt === null ? "font-medium text-amber-700" : "font-medium text-emerald-700"}>{tournament.endedAt === null ? "In progress" : "Done"}</p>
+                        <p>Started <time dateTime={new Date(tournament.startedAt).toISOString()}>{new Date(tournament.startedAt).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}</time></p>
+                        {Number.isFinite(tournament.endedAt) && <><p>Ended <time dateTime={new Date(tournament.endedAt).toISOString()}>{new Date(tournament.endedAt).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}</time></p><p>Playtime {formatPlayDuration(tournament)}</p></>}
+                      </div> : <time dateTime={tournament.time ? `${tournament.date}T${tournament.time}` : tournament.date} className="text-xs text-secondary">{new Date(`${tournament.date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}{tournament.time && ` at ${tournament.time}`}</time>}
+                    </div>
+                    <dl className="col-span-2 row-start-2 grid grid-cols-3 gap-3 text-xs sm:col-span-1 sm:col-start-2 sm:row-start-1"><div><dt className="text-secondary">Buy-in</dt><dd className="mt-1 break-words tabular-nums">{formatMoney(tournament.buyIn)}</dd></div><div><dt className="text-secondary">Payout</dt><dd className="mt-1 break-words tabular-nums">{tournament.endedAt === null ? "Pending" : formatMoney(tournament.payout)}</dd></div><div><dt className="text-secondary">Net</dt><dd className="mt-1 break-words font-semibold"><Net amount={tournament.payout - tournament.buyIn} /></dd></div></dl>
+                    <div className="col-start-2 row-start-1 flex flex-wrap justify-end sm:col-start-3">{tournament.endedAt === null && <button type="button" className={cn(actionClass, "px-2 text-emerald-700 hover:bg-emerald-50")} aria-label={`Mark ${tournament.name} done`} onClick={() => openTournament(tournament, true)} disabled={saving}><Check size={16} />Done</button>}<button type="button" className={iconClass} title={`Edit ${tournament.name}`} aria-label={`Edit ${tournament.name}`} onClick={() => openTournament(tournament)} disabled={saving}><Pencil size={15} /></button><button type="button" className={cn(iconClass, "hover:text-rose-600")} title={`Delete ${tournament.name}`} aria-label={`Delete ${tournament.name}`} disabled={saving} onClick={() => removeEntry(tournament)}><Trash2 size={15} /></button></div>
                   </article>)}
                 </div>}
               </div>
@@ -316,6 +338,23 @@ export default function PokerPage() {
         </form>
       </Modal>}
 
+      {deleteTarget && <Modal title={deleteTarget.tournament ? "Delete tournament?" : "Delete session?"} destructive busy={saving} onClose={() => setDeleteTarget(null)}>
+        <div className="space-y-5">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-rose-50 text-rose-600"><Trash2 size={20} /></div>
+            <div className="min-w-0 space-y-2">
+              <p className="break-words text-sm font-semibold">{deleteTarget.name}</p>
+              <p id="poker-delete-description" className="text-sm leading-6 text-secondary">{deleteTarget.tournament ? "This tournament and its result will be permanently removed from your bankroll history." : "This session and all its tournament and withdrawal history will be permanently removed."} This cannot be undone.</p>
+            </div>
+          </div>
+          {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
+          <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-4">
+            <button type="button" data-initial-focus disabled={saving} onClick={() => setDeleteTarget(null)} className={cn(actionClass, "border border-border bg-white hover:bg-muted")}>Cancel</button>
+            <button type="button" disabled={saving} onClick={confirmDelete} className={cn(actionClass, "bg-rose-600 text-white hover:bg-rose-700")}>{saving ? <LoaderCircle size={16} className="animate-spin" /> : <Trash2 size={16} />}{saving ? "Deleting..." : deleteTarget.tournament ? "Delete tournament" : "Delete session"}</button>
+          </div>
+        </div>
+      </Modal>}
+
       {sessionForm && <Modal title={sessionForm.id ? "Edit session" : "New bankroll session"} busy={saving} onClose={() => setSessionForm(null)}>
         <form onSubmit={saveSession} className="space-y-4">
           <Field label="Session name"><input className={inputClass} required maxLength={100} value={sessionForm.name} onChange={(event) => setSessionForm({ ...sessionForm, name: event.target.value })} placeholder="$100 to $1,000 challenge" /></Field>
@@ -325,15 +364,20 @@ export default function PokerPage() {
         </form>
       </Modal>}
 
-      {tournamentForm && <Modal title={tournamentForm.id ? "Edit tournament" : "Record tournament"} busy={saving} onClose={() => setTournamentForm(null)}>
+      {tournamentForm && <Modal title={tournamentForm.completing ? "Finish tournament" : tournamentForm.id ? "Edit tournament" : "Quick add tournament"} busy={saving} onClose={() => setTournamentForm(null)}>
         <form onSubmit={saveTournament} className="space-y-4">
-          <Field label="Tournament name"><input className={inputClass} required maxLength={100} value={tournamentForm.name} onChange={(event) => setTournamentForm({ ...tournamentForm, name: event.target.value })} /></Field>
-          <Field label="Date"><input type="date" className={inputClass} required value={tournamentForm.date} onChange={(event) => setTournamentForm({ ...tournamentForm, date: event.target.value })} /></Field>
-          <Field label="Play time (optional)"><input type="time" className={inputClass} value={tournamentForm.time} onChange={(event) => setTournamentForm({ ...tournamentForm, time: event.target.value })} /></Field>
-          <div className="grid grid-cols-2 gap-3"><Field label="Buy-in ($)"><MoneyInput value={tournamentForm.buyIn} onChange={(buyIn) => setTournamentForm({ ...tournamentForm, buyIn })} /></Field><Field label="Total payout ($)"><MoneyInput value={tournamentForm.payout} onChange={(payout) => setTournamentForm({ ...tournamentForm, payout })} /></Field></div>
+          {!tournamentForm.completing && <>
+            <Field label="Buy-in ($)"><MoneyInput value={tournamentForm.buyIn} onChange={(buyIn) => setTournamentForm({ ...tournamentForm, buyIn })} /></Field>
+            <Field label={tournamentForm.id ? "Tournament name" : "Tournament name (optional)"}><input className={inputClass} required={Boolean(tournamentForm.id)} maxLength={100} value={tournamentForm.name} onChange={(event) => setTournamentForm({ ...tournamentForm, name: event.target.value })} /></Field>
+            {tournamentForm.id && !tournamentForm.timed && <>
+              <Field label="Date"><input type="date" className={inputClass} required value={tournamentForm.date} onChange={(event) => setTournamentForm({ ...tournamentForm, date: event.target.value })} /></Field>
+              <Field label="Play time (optional)"><input type="time" className={inputClass} value={tournamentForm.time} onChange={(event) => setTournamentForm({ ...tournamentForm, time: event.target.value })} /></Field>
+            </>}
+          </>}
+          {(tournamentForm.completing || (tournamentForm.id && !tournamentForm.running)) && <Field label="Total payout ($)"><MoneyInput value={tournamentForm.payout} onChange={(payout) => setTournamentForm({ ...tournamentForm, payout })} /></Field>}
           <div className="flex justify-between border-y border-border py-3 text-sm font-semibold"><span>Net profit</span><output aria-live="polite">{previewNet === null ? "--" : <Net amount={previewNet} />}</output></div>
           {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
-          <div className="flex justify-end gap-2 pt-2"><button type="button" disabled={saving} onClick={() => setTournamentForm(null)} className={cn(actionClass, "hover:bg-muted")}>Cancel</button><button disabled={saving} className={cn(actionClass, "bg-rose-600 text-white hover:bg-rose-700")}>{saving ? <LoaderCircle size={16} className="animate-spin" /> : <Check size={16} />}Save result</button></div>
+          <div className="flex flex-wrap justify-end gap-2 pt-2"><button type="button" disabled={saving} onClick={() => setTournamentForm(null)} className={cn(actionClass, "hover:bg-muted")}>Cancel</button><button disabled={saving} className={cn(actionClass, "bg-rose-600 text-white hover:bg-rose-700")}>{saving ? <LoaderCircle size={16} className="animate-spin" /> : <Check size={16} />}{tournamentForm.completing ? "Mark done" : tournamentForm.id ? "Save changes" : "Save tournament"}</button></div>
         </form>
       </Modal>}
     </main>

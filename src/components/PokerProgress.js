@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from "react";
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ChartNoAxesCombined } from "lucide-react";
-import { buildBankrollTimeline, formatMoney } from "@/lib/poker.mjs";
+import { buildBankrollDailyTimeline, buildBankrollTimeline, formatMoney } from "@/lib/poker.mjs";
 import { cn } from "@/lib/utils";
 
 function subscribeToMotion(callback) {
@@ -39,9 +39,9 @@ function ChartTooltip({ active, payload }) {
   const point = payload[0].payload;
   return (
     <div className="max-w-[230px] space-y-1 rounded-lg border border-border bg-white p-3 text-xs shadow-md">
-      <p className="break-words font-semibold">{point.kind === "withdrawal" ? "Withdrawal" : point.label}</p>
-      {point.date && <p className="text-secondary">{point.date} {point.time || "(Time not recorded)"}</p>}
-      {point.kind === "withdrawal" && point.label !== "Withdrawal" && <p className="break-words text-secondary">{point.label}</p>}
+      <p className="break-words font-semibold">{point.kind === "day" ? "Daily bankroll" : point.label}</p>
+      {point.date && <p className="text-secondary">{point.date}{point.kind !== "day" && ` ${point.time || "(Time not recorded)"}`}</p>}
+      {point.kind === "day" && <p className="text-secondary">{point.tournamentCount} tournaments · {point.withdrawalCount} withdrawals</p>}
       {point.kind !== "start" && <p className={point.change < 0 ? "text-rose-600" : "text-emerald-700"}>{point.change > 0 ? "+" : ""}{formatMoney(point.change)}</p>}
       <p className="font-semibold">Bankroll {formatMoney(point.balance)}</p>
     </div>
@@ -50,14 +50,15 @@ function ChartTooltip({ active, payload }) {
 
 function EventDot({ cx, cy, payload }) {
   if (!Number.isFinite(cx) || !Number.isFinite(cy)) return null;
-  return <circle cx={cx} cy={cy} r={payload.kind === "withdrawal" ? 5 : 3.5} fill={payload.kind === "withdrawal" ? "#e11d48" : "#047857"} stroke="#fff" strokeWidth={2}><title>{payload.kind === "withdrawal" ? "Withdrawal" : payload.label}</title></circle>;
+  return <circle cx={cx} cy={cy} r={payload.hasWithdrawal ? 5 : 3.5} fill={payload.hasWithdrawal ? "#e11d48" : "#047857"} stroke="#fff" strokeWidth={2}><title>{payload.hasWithdrawal ? "Day includes a withdrawal" : payload.label}</title></circle>;
 }
 
 const compactMoney = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 1 });
 
 export default function PokerProgress({ session }) {
   const reducedMotion = useSyncExternalStore(subscribeToMotion, getReducedMotion, () => true);
-  const data = buildBankrollTimeline(session);
+  const data = buildBankrollDailyTimeline(session);
+  const events = buildBankrollTimeline(session);
 
   return (
     <section aria-label="Bankroll over time" className="min-w-0 border-b border-border pb-6">
@@ -65,7 +66,7 @@ export default function PokerProgress({ session }) {
         <h3 className="flex items-center gap-2 font-semibold"><ChartNoAxesCombined size={17} className="text-emerald-700" />Bankroll over time</h3>
         <ul aria-label="Chart legend" className="flex flex-wrap gap-3 text-xs text-secondary">
           <li className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-emerald-700" />Bankroll</li>
-          <li className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-rose-600" />Withdrawal</li>
+          <li className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-rose-600" />Day includes withdrawal</li>
           <li className="flex items-center gap-1.5"><span className="w-3 border-t-2 border-dashed border-amber-600" />Target {formatMoney(session.targetBankroll)}</li>
         </ul>
       </div>
@@ -85,7 +86,7 @@ export default function PokerProgress({ session }) {
         <summary className="w-fit cursor-pointer font-medium text-secondary">Chart data</summary>
         <div className="mt-2 max-h-60 overflow-auto">
           <table className="w-full text-left tabular-nums"><caption className="sr-only">Chronological bankroll events</caption><thead><tr className="border-b border-border"><th scope="col" className="p-2">Date / time</th><th scope="col" className="p-2">Event</th><th scope="col" className="p-2 text-right">Bankroll</th></tr></thead><tbody>
-            {data.map((point) => <tr key={point.index} className="border-b border-border/50"><td className="whitespace-nowrap p-2">{point.date || "Start"}{point.date && <span className="block text-secondary">{point.time || "Time not recorded"}</span>}</td><td className="max-w-40 break-words p-2">{point.kind === "withdrawal" ? "Withdrawal" : point.label}</td><td className="whitespace-nowrap p-2 text-right">{formatMoney(point.balance)}</td></tr>)}
+            {events.map((point) => <tr key={point.index} className="border-b border-border/50"><td className="whitespace-nowrap p-2">{point.date || "Start"}{point.date && <span className="block text-secondary">{point.time || "Time not recorded"}</span>}</td><td className="max-w-40 break-words p-2">{point.kind === "withdrawal" ? "Withdrawal" : point.label}</td><td className="whitespace-nowrap p-2 text-right">{formatMoney(point.balance)}</td></tr>)}
           </tbody></table>
         </div>
       </details>}

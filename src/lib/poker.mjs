@@ -110,6 +110,36 @@ export function buildBankrollTimeline(session) {
   ];
 }
 
+export function buildBankrollDailyTimeline(session) {
+  const timeline = buildBankrollTimeline(session);
+  const days = [];
+
+  for (const event of timeline.slice(1)) {
+    const date = event.date || "";
+    let day = days.at(-1);
+    if (!day || day.date !== date) {
+      day = {
+        index: days.length + 1,
+        kind: "day",
+        label: "Daily activity",
+        date,
+        time: "",
+        change: 0,
+        balance: event.balance,
+        tournamentCount: 0,
+        withdrawalCount: 0,
+      };
+      days.push(day);
+    }
+    day.change += event.change;
+    day.balance = event.balance;
+    if (event.kind === "withdrawal") day.withdrawalCount += 1;
+    else day.tournamentCount += 1;
+  }
+
+  return [timeline[0], ...days.map((day) => ({ ...day, hasWithdrawal: day.withdrawalCount > 0 }))];
+}
+
 export function formatMoney(cents) {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cents / 100);
 }

@@ -148,6 +148,22 @@ test("bankroll timeline starts at the initial bankroll and orders play times and
   assert.equal(session.tournaments[0].id, "late");
 });
 
+test("bankroll chart groups tournament results by registration date", () => {
+  const timeline = poker.buildBankrollDailyTimeline({
+    startingBankroll: 10000,
+    tournaments: [
+      { id: "overnight", name: "Overnight", date: "2026-12-04", time: "23:30", buyIn: 1000, payout: 0, endedAt: Date.UTC(2026, 11, 5, 2) },
+      { id: "morning", name: "Morning", date: "2026-12-04", time: "09:00", buyIn: 500, payout: 2000 },
+      { id: "next-day", name: "Next day", date: "2026-12-05", time: "10:00", buyIn: 0, payout: 3000 },
+    ],
+    withdrawals: [{ id: "cashout", amount: 1000, date: "2026-12-04", time: "18:00" }],
+  });
+
+  assert.deepEqual(timeline.map(({ date }) => date), ["", "2026-12-04", "2026-12-05"]);
+  assert.deepEqual(timeline.map(({ balance }) => balance), [10000, 9500, 12500]);
+  assert.deepEqual(timeline.slice(1).map(({ change }) => change), [-500, 3000]);
+});
+
 test("timeline supports empty and legacy sessions without inventing play times", () => {
   assert.equal(buildBankrollTimeline({ startingBankroll: 10000 }).length, 1);
   const timeline = buildBankrollTimeline({ startingBankroll: 10000, tournaments: [

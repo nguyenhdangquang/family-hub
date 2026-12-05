@@ -43,6 +43,26 @@ export function formatPlayDuration(record) {
   return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
 }
 
+export function sortTournamentHistory(records) {
+  return [...records].sort((first, second) => {
+    const firstOrdered = Number.isFinite(first.historyOrder);
+    const secondOrdered = Number.isFinite(second.historyOrder);
+    if (firstOrdered !== secondOrdered) return firstOrdered ? 1 : -1;
+    if (firstOrdered && first.historyOrder !== second.historyOrder) return first.historyOrder - second.historyOrder;
+    return second.date.localeCompare(first.date) || (second.time || "").localeCompare(first.time || "") || second.createdAt - first.createdAt;
+  });
+}
+
+export function reorderTournamentHistory(records, activeId, overId) {
+  const sorted = sortTournamentHistory(records);
+  const from = sorted.findIndex((record) => record.id === activeId);
+  const to = sorted.findIndex((record) => record.id === overId);
+  if (from < 0 || to < 0 || from === to) return records;
+  const [moved] = sorted.splice(from, 1);
+  sorted.splice(to, 0, moved);
+  return sorted.map((record, index) => ({ ...record, historyOrder: index }));
+}
+
 export function summarizeSession(session, tournaments = []) {
   const buyIns = tournaments.reduce((sum, tournament) => sum + tournament.buyIn, 0);
   const payouts = tournaments.reduce((sum, tournament) => sum + tournament.payout, 0);

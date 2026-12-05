@@ -3,6 +3,30 @@ import assert from "node:assert/strict";
 import { parseMoney, summarizeSession, formatMoney, addWithdrawal, buildBankrollTimeline, validatePlayTime } from "./poker.mjs";
 import * as poker from "./poker.mjs";
 
+test("tournament history keeps a manually reordered list while new entries appear first", () => {
+  const records = [
+    { id: "old", date: "2026-12-01", createdAt: 1 },
+    { id: "middle", date: "2026-12-02", createdAt: 2 },
+    { id: "new", date: "2026-12-03", createdAt: 3 },
+  ];
+  assert.deepEqual(poker.sortTournamentHistory(records).map((record) => record.id), ["new", "middle", "old"]);
+  const reordered = poker.reorderTournamentHistory(records, "old", "new");
+  assert.deepEqual(poker.sortTournamentHistory(reordered).map((record) => record.id), ["old", "new", "middle"]);
+  assert.deepEqual(poker.sortTournamentHistory([...reordered, { id: "latest", date: "2026-12-04", createdAt: 4 }]).map((record) => record.id), ["latest", "old", "new", "middle"]);
+  assert.deepEqual(records.map((record) => record.id), ["old", "middle", "new"]);
+});
+
+test("reordering downwards and stale drag targets preserves the remaining records", () => {
+  const records = [
+    { id: "first", date: "2026-12-03", createdAt: 3 },
+    { id: "second", date: "2026-12-02", createdAt: 2 },
+    { id: "third", date: "2026-12-01", createdAt: 1 },
+  ];
+  assert.deepEqual(poker.sortTournamentHistory(poker.reorderTournamentHistory(records, "first", "third")).map((record) => record.id), ["second", "third", "first"]);
+  assert.deepEqual(poker.reorderTournamentHistory(records, "missing", "third"), records);
+  assert.deepEqual(poker.reorderTournamentHistory(records, "first", "missing"), records);
+});
+
 test("quick add captures save time and immediately debits the buy-in", () => {
   const now = new Date(2026, 11, 4, 23, 30).getTime();
   const record = poker.startTournament({ id: "quick", name: "  ", buyIn: "12.50" }, now);

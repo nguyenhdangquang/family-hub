@@ -2,10 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { collection, deleteDoc, doc, onSnapshot, runTransaction, setDoc } from "firebase/firestore";
-import { ArrowDownToLine, ArrowRight, Check, ChevronRight, Flag, LoaderCircle, Pencil, Plus, Spade, Target, Trash2, Trophy, Wallet, X } from "lucide-react";
+import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors } from "@dnd-kit/core";
+import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { ArrowDownToLine, ArrowRight, Check, ChevronRight, Flag, GripVertical, LoaderCircle, Pencil, Plus, Spade, Target, Trash2, Trophy, Wallet, X } from "lucide-react";
 import { db } from "@/lib/firebase";
 import { cn } from "@/lib/utils";
-import { addWithdrawal, finishTournament, formatMoney, formatPlayDuration, parseMoney, startTournament, summarizeSession, validatePlayTime } from "@/lib/poker.mjs";
+import { addWithdrawal, finishTournament, formatMoney, formatPlayDuration, parseMoney, reorderTournamentHistory, sortTournamentHistory, startTournament, summarizeSession, validatePlayTime } from "@/lib/poker.mjs";
 import PokerProgress, { BankrollProgress } from "@/components/PokerProgress";
 
 const inputClass = "w-full min-w-0 rounded-lg border border-border bg-white px-3 py-2.5 text-sm outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100";
@@ -54,6 +57,14 @@ function Net({ amount, className }) {
   return <span className={cn("tabular-nums", amount < 0 ? "text-rose-600" : amount > 0 ? "text-emerald-700" : "text-secondary", className)}>{amount > 0 ? "+" : ""}{formatMoney(amount)}</span>;
 }
 
+function SortableTournament({ tournament, disabled, children }) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: tournament.id, disabled });
+  return <div ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), transition }} className={cn("flex items-center gap-1 bg-white", isDragging && "relative z-10 opacity-70")}>
+    <button ref={setActivatorNodeRef} type="button" className={cn(iconClass, "touch-none cursor-grab active:cursor-grabbing")} title={`Reorder ${tournament.name}`} aria-label={`Reorder ${tournament.name}`} {...attributes} {...listeners} disabled={disabled}><GripVertical size={18} /></button>
+    <article className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 py-4 sm:grid-cols-[minmax(0,1fr)_minmax(180px,1fr)_auto]">{children}</article>
+  </div>;
+}
+
 export default function PokerPage() {
   const [sessions, setSessions] = useState([]);
   const [loaded, setLoaded] = useState(false);
@@ -66,6 +77,7 @@ export default function PokerPage() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
 
   useEffect(() => onSnapshot(collection(db, sessionCollection), (snapshot) => {
     setSessions(snapshot.docs.map((record) => ({ ...record.data(), id: record.id })).sort((first, second) => second.createdAt - first.createdAt));
@@ -85,7 +97,7 @@ export default function PokerPage() {
     count: total.count + session.summary.count,
     completed: total.completed + Number(session.summary.balance >= session.targetBankroll),
   }), { balance: 0, net: 0, withdrawn: 0, count: 0, completed: 0 });
-  const tournaments = [...(selected?.tournaments || [])].sort((first, second) => second.date.localeCompare(first.date) || (second.time || "").localeCompare(first.time || "") || second.createdAt - first.createdAt);
+  const tournaments = sortTournamentHistory(selected?.tournaments || []);
   const withdrawals = [...(selected?.withdrawals || [])].sort((first, second) => second.date.localeCompare(first.date) || (second.time || "").localeCompare(first.time || "") || second.createdAt - first.createdAt);
   const withdrawalSession = summaries.find((session) => session.id === withdrawalForm?.sessionId);
 
@@ -138,6 +150,20 @@ export default function PokerPage() {
       if (!current.exists()) throw new Error("This session no longer exists.");
       transaction.update(reference, { tournaments: transform(current.data().tournaments || []) });
     });
+  }
+
+  async function handleTournamentDragEnd({ active, over }) {
+    if (!over || active.id === over.id || saving) return;
+    setError("");
+    setSaving(true);
+    try {
+      await updateTournaments(selected.id, (records) => reorderTournamentHistory(records, active.id, over.id));
+      setNotice("Tournament order saved.");
+    } catch (failure) {
+      setError(failure.code ? "Tournament order could not be saved. Check your connection and Firestore permissions." : failure.message);
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function saveTournament(event) {
@@ -254,7 +280,7 @@ export default function PokerPage() {
         {error && !sessionForm && !tournamentForm && !withdrawalForm && !deleteTarget && <p role="alert" className="text-sm text-rose-700">{error}</p>}
 
         {!loaded ? <div role="status" className="flex items-center justify-center gap-3 py-24 text-secondary"><LoaderCircle className="animate-spin" size={20} />Loading sessions...</div> : !loadError && <>
-          <section aria-label="Bankroll overview" className="grid grid-cols-2 gap-x-4 gap-y-6 border-b border-border pb-7 lg:grid-cols-5">
+          <section aria-label="Bankroll overview" className="sticky top-0 z-30 -mx-4 grid grid-cols-2 gap-x-4 gap-y-3 border-b border-border bg-background px-4 py-3 sm:-mx-6 sm:px-6 lg:grid-cols-5">
             {[
               { label: "Total bankroll", value: formatMoney(totals.balance), icon: Wallet },
               { label: "Net profit", value: <Net amount={totals.net} />, icon: Trophy },
@@ -306,8 +332,8 @@ export default function PokerPage() {
 
               <div>
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><h3 className="font-semibold">Tournament history <span className="ml-1 text-sm font-normal text-secondary">({tournaments.length})</span></h3><button type="button" onClick={() => openTournament()} disabled={saving} className={cn(actionClass, "border border-border bg-white hover:bg-muted")}><Plus size={16} />Quick add</button></div>
-                {tournaments.length === 0 ? <div className="border-y border-dashed border-border py-12 text-center text-sm text-secondary">No tournament results yet.</div> : <div className="divide-y divide-border border-y border-border">
-                  {tournaments.map((tournament) => <article key={tournament.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 py-4 sm:grid-cols-[minmax(0,1fr)_minmax(180px,1fr)_auto]">
+                {tournaments.length === 0 ? <div className="border-y border-dashed border-border py-12 text-center text-sm text-secondary">No tournament results yet.</div> : <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleTournamentDragEnd}><SortableContext items={tournaments.map((tournament) => tournament.id)} strategy={verticalListSortingStrategy}><div className="divide-y divide-border border-y border-border">
+                  {tournaments.map((tournament) => <SortableTournament key={tournament.id} tournament={tournament} disabled={saving || tournaments.length < 2}>
                     <div className="min-w-0">
                       <h4 className="break-words text-sm font-semibold">{tournament.name}</h4>
                       {Number.isFinite(tournament.startedAt) ? <div className="mt-1 space-y-1 text-xs text-secondary">
@@ -318,8 +344,8 @@ export default function PokerPage() {
                     </div>
                     <dl className="col-span-2 row-start-2 grid grid-cols-3 gap-3 text-xs sm:col-span-1 sm:col-start-2 sm:row-start-1"><div><dt className="text-secondary">Buy-in</dt><dd className="mt-1 break-words tabular-nums">{formatMoney(tournament.buyIn)}</dd></div><div><dt className="text-secondary">Payout</dt><dd className="mt-1 break-words tabular-nums">{tournament.endedAt === null ? "Pending" : formatMoney(tournament.payout)}</dd></div><div><dt className="text-secondary">Net</dt><dd className="mt-1 break-words font-semibold"><Net amount={tournament.payout - tournament.buyIn} /></dd></div></dl>
                     <div className="col-start-2 row-start-1 flex flex-wrap justify-end sm:col-start-3">{tournament.endedAt === null && <button type="button" className={cn(actionClass, "px-2 text-emerald-700 hover:bg-emerald-50")} aria-label={`Mark ${tournament.name} done`} onClick={() => openTournament(tournament, true)} disabled={saving}><Check size={16} />Done</button>}<button type="button" className={iconClass} title={`Edit ${tournament.name}`} aria-label={`Edit ${tournament.name}`} onClick={() => openTournament(tournament)} disabled={saving}><Pencil size={15} /></button><button type="button" className={cn(iconClass, "hover:text-rose-600")} title={`Delete ${tournament.name}`} aria-label={`Delete ${tournament.name}`} disabled={saving} onClick={() => removeEntry(tournament)}><Trash2 size={15} /></button></div>
-                  </article>)}
-                </div>}
+                  </SortableTournament>)}
+                </div></SortableContext></DndContext>}
               </div>
             </section>
           </div>}

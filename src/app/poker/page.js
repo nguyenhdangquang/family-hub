@@ -5,10 +5,10 @@ import { collection, deleteDoc, doc, onSnapshot, runTransaction, setDoc } from "
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArrowDownToLine, ArrowRight, Check, ChevronRight, Flag, GripVertical, LoaderCircle, Pencil, Plus, Spade, Target, Trash2, Trophy, Wallet, X } from "lucide-react";
+import { ArrowDownToLine, ArrowRight, ArrowUpToLine, Check, ChevronRight, Flag, GripVertical, LoaderCircle, Pencil, Plus, Spade, Target, Trash2, Trophy, Wallet, X } from "lucide-react";
 import { db } from "@/lib/firebase";
 import { cn } from "@/lib/utils";
-import { addWithdrawal, finishTournament, formatMoney, formatPlayDuration, parseMoney, reorderTournamentHistory, sortTournamentHistory, startTournament, summarizeSession, validatePlayTime } from "@/lib/poker.mjs";
+import { addWithdrawal, finishTournament, formatMoney, formatPlayDuration, parseMoney, reorderTournamentHistory, sortTournamentHistory, startTournament, summarizeSession, totalDeposits, validatePlayTime } from "@/lib/poker.mjs";
 import PokerProgress, { BankrollProgress } from "@/components/PokerProgress";
 
 const inputClass = "w-full min-w-0 rounded-lg border border-border bg-white px-3 py-2.5 text-sm outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100";
@@ -280,9 +280,10 @@ export default function PokerPage() {
         {error && !sessionForm && !tournamentForm && !withdrawalForm && !deleteTarget && <p role="alert" className="text-sm text-rose-700">{error}</p>}
 
         {!loaded ? <div role="status" className="flex items-center justify-center gap-3 py-24 text-secondary"><LoaderCircle className="animate-spin" size={20} />Loading sessions...</div> : !loadError && <>
-          <section aria-label="Bankroll overview" className="sticky top-0 z-30 -mx-4 grid grid-cols-2 gap-x-4 gap-y-3 border-b border-border bg-background px-4 py-3 sm:-mx-6 sm:px-6 lg:grid-cols-5">
+          <section aria-label="Bankroll overview" className="sticky top-0 z-30 -mx-4 grid grid-cols-2 gap-x-4 gap-y-3 border-b border-border bg-background px-4 py-3 sm:-mx-6 sm:px-6 lg:grid-cols-6">
             {[
               { label: "Total bankroll", value: formatMoney(totals.balance), icon: Wallet },
+              { label: "Total deposits", value: formatMoney(totalDeposits(sessions)), icon: ArrowUpToLine },
               { label: "Net profit", value: <Net amount={totals.net} />, icon: Trophy },
               { label: "Total withdrawn", value: formatMoney(totals.withdrawn), icon: ArrowDownToLine },
               { label: "Tournaments", value: totals.count, icon: Spade },

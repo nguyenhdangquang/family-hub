@@ -109,6 +109,14 @@ test("empty sessions retain initial balance and completed targets clamp progress
   assert.equal(formatMoney(1020), "$10.20");
 });
 
+test("total deposits sum session starting bankrolls, independent of activity", () => {
+  assert.equal(poker.totalDeposits([]), 0);
+  assert.equal(poker.totalDeposits([
+    { startingBankroll: 10010, tournaments: [{ buyIn: 1000, payout: 3000 }], withdrawals: [{ amount: 500 }] },
+    { startingBankroll: 25025 },
+  ]), 35035);
+});
+
 test("withdrawals reduce bankroll and progress but leave tournament profit unchanged", () => {
   const session = {
     startingBankroll: 30000,

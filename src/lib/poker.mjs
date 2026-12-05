@@ -82,6 +82,10 @@ export function summarizeSession(session, tournaments = []) {
   };
 }
 
+export function totalDeposits(sessions) {
+  return sessions.reduce((total, session) => total + session.startingBankroll, 0);
+}
+
 export function addWithdrawal(session, record) {
   if (!Number.isSafeInteger(record.amount) || record.amount <= 0) {
     throw new Error("Withdrawal must be greater than zero with up to two decimal places.");

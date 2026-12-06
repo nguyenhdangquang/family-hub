@@ -3,6 +3,51 @@ import assert from "node:assert/strict";
 import { parseMoney, summarizeSession, formatMoney, addWithdrawal, buildBankrollTimeline, validatePlayTime } from "./poker.mjs";
 import * as poker from "./poker.mjs";
 
+test("merging same-day tournaments preserves individual records and bankroll totals", () => {
+  const records = [
+    { id: "first", date: "2026-12-04", buyIn: 1000, payout: 3000, startedAt: 100, endedAt: 200 },
+    { id: "second", date: "2026-12-04", buyIn: 500, payout: 0, startedAt: 300, endedAt: null },
+    { id: "other", date: "2026-12-05", buyIn: 200, payout: 100 },
+  ];
+  const merged = poker.mergeTournamentHistory(records, ["first", "second"], "group-1");
+  assert.deepEqual(merged.map((record) => record.mergeGroupId || null), ["group-1", "group-1", null]);
+  assert.equal(merged[0].startedAt, 100);
+  assert.equal(merged[1].endedAt, null);
+  assert.equal(records[0].mergeGroupId, undefined);
+  assert.deepEqual(summarizeSession({ startingBankroll: 10000, targetBankroll: 20000 }, merged), summarizeSession({ startingBankroll: 10000, targetBankroll: 20000 }, records));
+});
+
+test("merging rejects mixed dates, missing records and already grouped tournaments", () => {
+  const records = [
+    { id: "first", date: "2026-12-04" },
+    { id: "second", date: "2026-12-04", mergeGroupId: "existing" },
+    { id: "other", date: "2026-12-05" },
+  ];
+  assert.throws(() => poker.mergeTournamentHistory(records, ["first", "other"], "new"), /same date/);
+  assert.throws(() => poker.mergeTournamentHistory(records, ["first", "missing"], "new"), /existing tournaments/);
+  assert.throws(() => poker.mergeTournamentHistory(records, ["first", "second"], "new"), /Unmerge/);
+  assert.throws(() => poker.mergeTournamentHistory(records, ["first"], "new"), /at least two/);
+});
+
+test("history groups show combined amounts and can be unmerged without changing records", () => {
+  const records = [
+    { id: "first", date: "2026-12-04", buyIn: 1000, payout: 3000, mergeGroupId: "group-1" },
+    { id: "other", date: "2026-12-03", buyIn: 200, payout: 0 },
+    { id: "second", date: "2026-12-04", buyIn: 500, payout: 100, mergeGroupId: "group-1" },
+  ];
+  const groups = poker.groupTournamentHistory(records);
+  assert.equal(groups.length, 2);
+  assert.deepEqual(groups[0].records.map((record) => record.id), ["first", "second"]);
+  assert.equal(groups[0].buyIn, 1500);
+  assert.equal(groups[0].payout, 3100);
+  assert.deepEqual(groups[1].records.map((record) => record.id), ["other"]);
+  const unmerged = poker.unmergeTournamentHistory(records, "group-1");
+  assert.deepEqual(unmerged.map((record) => record.id), ["first", "other", "second"]);
+  assert.equal(unmerged[0].mergeGroupId, undefined);
+  assert.equal(unmerged[2].payout, 100);
+  assert.equal(records[0].mergeGroupId, "group-1");
+});
+
 test("tournament history keeps a manually reordered list while new entries appear first", () => {
   const records = [
     { id: "old", date: "2026-12-01", createdAt: 1 },

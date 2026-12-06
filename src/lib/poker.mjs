@@ -63,6 +63,42 @@ export function reorderTournamentHistory(records, activeId, overId) {
   return sorted.map((record, index) => ({ ...record, historyOrder: index }));
 }
 
+export function mergeTournamentHistory(records, ids, groupId) {
+  const selectedIds = new Set(ids);
+  const selected = records.filter((record) => selectedIds.has(record.id));
+  if (!groupId || selectedIds.size < 2 || selected.length !== selectedIds.size) throw new Error("Select at least two existing tournaments.");
+  if (selected.some((record) => record.mergeGroupId)) throw new Error("Unmerge tournaments before merging them again.");
+  if (selected.some((record) => record.date !== selected[0].date)) throw new Error("Select tournaments from the same date.");
+  return records.map((record) => selectedIds.has(record.id) ? { ...record, mergeGroupId: groupId } : record);
+}
+
+export function groupTournamentHistory(records) {
+  const groups = [];
+  const mergedGroups = new Map();
+  for (const record of records) {
+    let group = record.mergeGroupId && mergedGroups.get(record.mergeGroupId);
+    if (!group) {
+      group = { id: record.mergeGroupId || null, date: record.date, records: [], buyIn: 0, payout: 0 };
+      groups.push(group);
+      if (record.mergeGroupId) mergedGroups.set(record.mergeGroupId, group);
+    }
+    group.records.push(record);
+    group.buyIn += record.buyIn;
+    group.payout += record.payout;
+  }
+  return groups;
+}
+
+export function unmergeTournamentHistory(records, groupId) {
+  if (!groupId || !records.some((record) => record.mergeGroupId === groupId)) throw new Error("This group no longer exists.");
+  return records.map((record) => {
+    if (record.mergeGroupId !== groupId) return record;
+    const unmerged = { ...record };
+    delete unmerged.mergeGroupId;
+    return unmerged;
+  });
+}
+
 export function summarizeSession(session, tournaments = []) {
   const buyIns = tournaments.reduce((sum, tournament) => sum + tournament.buyIn, 0);
   const payouts = tournaments.reduce((sum, tournament) => sum + tournament.payout, 0);

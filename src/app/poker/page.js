@@ -5,10 +5,10 @@ import { collection, deleteDoc, doc, onSnapshot, runTransaction, setDoc } from "
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArrowDownToLine, ArrowRight, ArrowUpToLine, Check, ChevronRight, Flag, GripVertical, LoaderCircle, Pencil, Plus, Spade, Target, Trash2, Trophy, Wallet, X } from "lucide-react";
+import { ArrowDownToLine, ArrowRight, ArrowUpToLine, Check, ChevronRight, Flag, GripVertical, Layers, LoaderCircle, Pencil, Plus, Spade, Target, Trash2, Trophy, Ungroup, Wallet, X } from "lucide-react";
 import { db } from "@/lib/firebase";
 import { cn } from "@/lib/utils";
-import { addWithdrawal, finishTournament, formatMoney, formatPlayDuration, parseMoney, reorderTournamentHistory, sortTournamentHistory, startTournament, summarizeSession, totalDeposits, validatePlayTime } from "@/lib/poker.mjs";
+import { addWithdrawal, finishTournament, formatMoney, formatPlayDuration, groupTournamentHistory, mergeTournamentHistory, parseMoney, reorderTournamentHistory, sortTournamentHistory, startTournament, summarizeSession, totalDeposits, unmergeTournamentHistory, validatePlayTime } from "@/lib/poker.mjs";
 import PokerProgress, { BankrollProgress } from "@/components/PokerProgress";
 
 const inputClass = "w-full min-w-0 rounded-lg border border-border bg-white px-3 py-2.5 text-sm outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100";
@@ -57,10 +57,11 @@ function Net({ amount, className }) {
   return <span className={cn("tabular-nums", amount < 0 ? "text-rose-600" : amount > 0 ? "text-emerald-700" : "text-secondary", className)}>{amount > 0 ? "+" : ""}{formatMoney(amount)}</span>;
 }
 
-function SortableTournament({ tournament, disabled, children }) {
+function SortableTournament({ tournament, disabled, selection, children }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: tournament.id, disabled });
   return <div ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), transition }} className={cn("flex items-center gap-1 bg-white", isDragging && "relative z-10 opacity-70")}>
     <button ref={setActivatorNodeRef} type="button" className={cn(iconClass, "touch-none cursor-grab active:cursor-grabbing")} title={`Reorder ${tournament.name}`} aria-label={`Reorder ${tournament.name}`} {...attributes} {...listeners} disabled={disabled}><GripVertical size={18} /></button>
+    {selection}
     <article className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 py-4 sm:grid-cols-[minmax(0,1fr)_minmax(180px,1fr)_auto]">{children}</article>
   </div>;
 }
@@ -77,6 +78,7 @@ export default function PokerPage() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
+  const [selection, setSelection] = useState({ sessionId: null, ids: [] });
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
 
   useEffect(() => onSnapshot(collection(db, sessionCollection), (snapshot) => {
@@ -98,6 +100,8 @@ export default function PokerPage() {
     completed: total.completed + Number(session.summary.balance >= session.targetBankroll),
   }), { balance: 0, net: 0, withdrawn: 0, count: 0, completed: 0 });
   const tournaments = sortTournamentHistory(selected?.tournaments || []);
+  const historyGroups = groupTournamentHistory(tournaments);
+  const selectedTournaments = selection.sessionId === selected?.id ? tournaments.filter((tournament) => selection.ids.includes(tournament.id) && !tournament.mergeGroupId) : [];
   const withdrawals = [...(selected?.withdrawals || [])].sort((first, second) => second.date.localeCompare(first.date) || (second.time || "").localeCompare(first.time || "") || second.createdAt - first.createdAt);
   const withdrawalSession = summaries.find((session) => session.id === withdrawalForm?.sessionId);
 
@@ -166,6 +170,24 @@ export default function PokerPage() {
     }
   }
 
+  async function changeTournamentGroup(groupId) {
+    if (saving || !selected) return;
+    setError("");
+    setSaving(true);
+    try {
+      const newGroupId = groupId ? null : crypto.randomUUID();
+      await updateTournaments(selected.id, (records) => groupId
+        ? unmergeTournamentHistory(records, groupId)
+        : mergeTournamentHistory(records, selectedTournaments.map((tournament) => tournament.id), newGroupId));
+      setSelection({ sessionId: selected.id, ids: [] });
+      setNotice(groupId ? "Tournaments unmerged." : "Tournaments merged.");
+    } catch (failure) {
+      setError(failure.code ? "Tournament group could not be saved. Check your connection and Firestore permissions." : failure.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function saveTournament(event) {
     event.preventDefault();
     setError("");
@@ -190,6 +212,8 @@ export default function PokerPage() {
       await updateTournaments(tournamentForm.sessionId, (records) => {
         if (!tournamentForm.id) return [...records, record];
         if (!records.some((entry) => entry.id === tournamentForm.id)) throw new Error("This tournament no longer exists.");
+        const existing = records.find((entry) => entry.id === tournamentForm.id);
+        if (existing.mergeGroupId && record?.date && record.date !== existing.date) throw new Error("Unmerge this tournament before changing its date.");
         return records.map((entry) => entry.id !== tournamentForm.id ? entry : tournamentForm.completing ? finishTournament(entry, tournamentForm.payout, now) : { ...entry, ...record });
       });
       setTournamentForm(null);
@@ -254,6 +278,23 @@ export default function PokerPage() {
   let previewNet = null;
   if (tournamentForm) {
     try { previewNet = parseMoney(tournamentForm.payout) - parseMoney(tournamentForm.buyIn); } catch { previewNet = null; }
+  }
+
+  function renderTournament(tournament) {
+    const checked = selectedTournaments.some((entry) => entry.id === tournament.id);
+    const differentDate = selectedTournaments.length > 0 && selectedTournaments[0].date !== tournament.date;
+    return <SortableTournament key={tournament.id} tournament={tournament} disabled={saving || tournaments.length < 2 || Boolean(tournament.mergeGroupId)} selection={!tournament.mergeGroupId && <input type="checkbox" aria-label={`Select ${tournament.name} on ${tournament.date} for merging`} title={differentDate ? "Select tournaments from the same date" : "Select for merging"} checked={checked} disabled={saving || (!checked && differentDate)} onChange={(event) => setSelection({ sessionId: selected.id, ids: event.target.checked ? [...selectedTournaments.map((entry) => entry.id), tournament.id] : selectedTournaments.filter((entry) => entry.id !== tournament.id).map((entry) => entry.id) })} className="h-4 w-4 shrink-0 accent-rose-600" />}>
+      <div className="min-w-0">
+        <h4 className="break-words text-sm font-semibold">{tournament.name}</h4>
+        {Number.isFinite(tournament.startedAt) ? <div className="mt-1 space-y-1 text-xs text-secondary">
+          <p className={tournament.endedAt === null ? "font-medium text-amber-700" : "font-medium text-emerald-700"}>{tournament.endedAt === null ? "In progress" : "Done"}</p>
+          <p>Started <time dateTime={new Date(tournament.startedAt).toISOString()}>{new Date(tournament.startedAt).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}</time></p>
+          {Number.isFinite(tournament.endedAt) && <><p>Ended <time dateTime={new Date(tournament.endedAt).toISOString()}>{new Date(tournament.endedAt).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}</time></p><p>Playtime {formatPlayDuration(tournament)}</p></>}
+        </div> : <time dateTime={tournament.time ? `${tournament.date}T${tournament.time}` : tournament.date} className="text-xs text-secondary">{new Date(`${tournament.date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}{tournament.time && ` at ${tournament.time}`}</time>}
+      </div>
+      <dl className="col-span-2 row-start-2 grid grid-cols-3 gap-3 text-xs sm:col-span-1 sm:col-start-2 sm:row-start-1"><div><dt className="text-secondary">Buy-in</dt><dd className="mt-1 break-words tabular-nums">{formatMoney(tournament.buyIn)}</dd></div><div><dt className="text-secondary">Payout</dt><dd className="mt-1 break-words tabular-nums">{tournament.endedAt === null ? "Pending" : formatMoney(tournament.payout)}</dd></div><div><dt className="text-secondary">Net</dt><dd className="mt-1 break-words font-semibold"><Net amount={tournament.payout - tournament.buyIn} /></dd></div></dl>
+      <div className="col-start-2 row-start-1 flex flex-wrap justify-end sm:col-start-3">{tournament.endedAt === null && <button type="button" className={cn(actionClass, "px-2 text-emerald-700 hover:bg-emerald-50")} aria-label={`Mark ${tournament.name} done`} onClick={() => openTournament(tournament, true)} disabled={saving}><Check size={16} />Done</button>}<button type="button" className={iconClass} title={`Edit ${tournament.name}`} aria-label={`Edit ${tournament.name}`} onClick={() => openTournament(tournament)} disabled={saving}><Pencil size={15} /></button><button type="button" className={cn(iconClass, "hover:text-rose-600")} title={`Delete ${tournament.name}`} aria-label={`Delete ${tournament.name}`} disabled={saving} onClick={() => removeEntry(tournament)}><Trash2 size={15} /></button></div>
+    </SortableTournament>;
   }
 
   return (
@@ -332,20 +373,13 @@ export default function PokerPage() {
               </section>
 
               <div>
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><h3 className="font-semibold">Tournament history <span className="ml-1 text-sm font-normal text-secondary">({tournaments.length})</span></h3><button type="button" onClick={() => openTournament()} disabled={saving} className={cn(actionClass, "border border-border bg-white hover:bg-muted")}><Plus size={16} />Quick add</button></div>
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><h3 className="font-semibold">Tournament history <span className="ml-1 text-sm font-normal text-secondary">({tournaments.length})</span></h3><div className="flex flex-wrap gap-2"><button type="button" onClick={() => changeTournamentGroup()} disabled={saving || selectedTournaments.length < 2} className={cn(actionClass, "border border-border bg-white hover:bg-muted")}><Layers size={16} />Merge{selectedTournaments.length > 0 && ` (${selectedTournaments.length})`}</button><button type="button" onClick={() => openTournament()} disabled={saving} className={cn(actionClass, "border border-border bg-white hover:bg-muted")}><Plus size={16} />Quick add</button></div></div>
                 {tournaments.length === 0 ? <div className="border-y border-dashed border-border py-12 text-center text-sm text-secondary">No tournament results yet.</div> : <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleTournamentDragEnd}><SortableContext items={tournaments.map((tournament) => tournament.id)} strategy={verticalListSortingStrategy}><div className="divide-y divide-border border-y border-border">
-                  {tournaments.map((tournament) => <SortableTournament key={tournament.id} tournament={tournament} disabled={saving || tournaments.length < 2}>
-                    <div className="min-w-0">
-                      <h4 className="break-words text-sm font-semibold">{tournament.name}</h4>
-                      {Number.isFinite(tournament.startedAt) ? <div className="mt-1 space-y-1 text-xs text-secondary">
-                        <p className={tournament.endedAt === null ? "font-medium text-amber-700" : "font-medium text-emerald-700"}>{tournament.endedAt === null ? "In progress" : "Done"}</p>
-                        <p>Started <time dateTime={new Date(tournament.startedAt).toISOString()}>{new Date(tournament.startedAt).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}</time></p>
-                        {Number.isFinite(tournament.endedAt) && <><p>Ended <time dateTime={new Date(tournament.endedAt).toISOString()}>{new Date(tournament.endedAt).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}</time></p><p>Playtime {formatPlayDuration(tournament)}</p></>}
-                      </div> : <time dateTime={tournament.time ? `${tournament.date}T${tournament.time}` : tournament.date} className="text-xs text-secondary">{new Date(`${tournament.date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}{tournament.time && ` at ${tournament.time}`}</time>}
-                    </div>
-                    <dl className="col-span-2 row-start-2 grid grid-cols-3 gap-3 text-xs sm:col-span-1 sm:col-start-2 sm:row-start-1"><div><dt className="text-secondary">Buy-in</dt><dd className="mt-1 break-words tabular-nums">{formatMoney(tournament.buyIn)}</dd></div><div><dt className="text-secondary">Payout</dt><dd className="mt-1 break-words tabular-nums">{tournament.endedAt === null ? "Pending" : formatMoney(tournament.payout)}</dd></div><div><dt className="text-secondary">Net</dt><dd className="mt-1 break-words font-semibold"><Net amount={tournament.payout - tournament.buyIn} /></dd></div></dl>
-                    <div className="col-start-2 row-start-1 flex flex-wrap justify-end sm:col-start-3">{tournament.endedAt === null && <button type="button" className={cn(actionClass, "px-2 text-emerald-700 hover:bg-emerald-50")} aria-label={`Mark ${tournament.name} done`} onClick={() => openTournament(tournament, true)} disabled={saving}><Check size={16} />Done</button>}<button type="button" className={iconClass} title={`Edit ${tournament.name}`} aria-label={`Edit ${tournament.name}`} onClick={() => openTournament(tournament)} disabled={saving}><Pencil size={15} /></button><button type="button" className={cn(iconClass, "hover:text-rose-600")} title={`Delete ${tournament.name}`} aria-label={`Delete ${tournament.name}`} disabled={saving} onClick={() => removeEntry(tournament)}><Trash2 size={15} /></button></div>
-                  </SortableTournament>)}
+                  {historyGroups.map((group) => group.id ? <div key={`group-${group.id}`} className="bg-muted/30 px-3 py-4 sm:px-4">
+                    <div className="flex items-start justify-between gap-2"><div className="min-w-0"><h4 className="text-sm font-semibold">{new Date(`${group.date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}</h4><p className="mt-1 text-xs text-secondary">{group.records.length} {group.records.length === 1 ? "tournament" : "tournaments"}{group.records.some((record) => record.endedAt === null) && " · Payouts pending"}</p></div><button type="button" className={iconClass} title="Unmerge tournaments" aria-label={`Unmerge tournaments on ${group.date}`} disabled={saving} onClick={() => changeTournamentGroup(group.id)}><Ungroup size={17} /></button></div>
+                    <dl className="mt-3 grid grid-cols-3 gap-3 text-xs"><div><dt className="text-secondary">Buy-ins</dt><dd className="mt-1 break-words tabular-nums">{formatMoney(group.buyIn)}</dd></div><div><dt className="text-secondary">Payouts</dt><dd className="mt-1 break-words tabular-nums">{formatMoney(group.payout)}</dd></div><div><dt className="text-secondary">Net</dt><dd className="mt-1 break-words font-semibold"><Net amount={group.payout - group.buyIn} /></dd></div></dl>
+                    <details className="mt-3"><summary className="cursor-pointer text-sm font-medium text-secondary">Tournament details</summary><div className="mt-2 divide-y divide-border border-t border-border">{group.records.map(renderTournament)}</div></details>
+                  </div> : renderTournament(group.records[0]))}
                 </div></SortableContext></DndContext>}
               </div>
             </section>

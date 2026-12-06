@@ -72,6 +72,18 @@ export function mergeTournamentHistory(records, ids, groupId) {
   return records.map((record) => selectedIds.has(record.id) ? { ...record, mergeGroupId: groupId } : record);
 }
 
+export function mergeableTournamentDates(records) {
+  const dates = new Map();
+  for (const record of records) {
+    if (record.mergeGroupId) continue;
+    if (!dates.has(record.date)) dates.set(record.date, []);
+    dates.get(record.date).push(record.id);
+  }
+  return [...dates].filter(([, ids]) => ids.length >= 2)
+    .sort(([first], [second]) => second.localeCompare(first))
+    .map(([date, ids]) => ({ date, ids }));
+}
+
 export function groupTournamentHistory(records) {
   const groups = [];
   const mergedGroups = new Map();

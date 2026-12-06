@@ -3,6 +3,22 @@ import assert from "node:assert/strict";
 import { parseMoney, summarizeSession, formatMoney, addWithdrawal, buildBankrollTimeline, validatePlayTime } from "./poker.mjs";
 import * as poker from "./poker.mjs";
 
+test("quick date selection includes only unmerged tournaments on eligible dates", () => {
+  const records = [
+    { id: "old-1", date: "2026-12-04" },
+    { id: "new-1", date: "2026-12-06" },
+    { id: "grouped", date: "2026-12-06", mergeGroupId: "group-1" },
+    { id: "single", date: "2026-12-05" },
+    { id: "old-2", date: "2026-12-04" },
+    { id: "new-2", date: "2026-12-06" },
+  ];
+  assert.deepEqual(poker.mergeableTournamentDates(records), [
+    { date: "2026-12-06", ids: ["new-1", "new-2"] },
+    { date: "2026-12-04", ids: ["old-1", "old-2"] },
+  ]);
+  assert.equal(records[2].mergeGroupId, "group-1");
+});
+
 test("merging same-day tournaments preserves individual records and bankroll totals", () => {
   const records = [
     { id: "first", date: "2026-12-04", buyIn: 1000, payout: 3000, startedAt: 100, endedAt: 200 },

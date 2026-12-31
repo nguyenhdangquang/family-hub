@@ -193,23 +193,21 @@ export function summarizeDashboardWithdrawals(sessions, withdrawals) {
 }
 
 export function buildTournamentProfitTimeline(sessions) {
-  const days = new Map();
-  for (const session of sessions) {
-    for (const tournament of session.tournaments || []) {
-      if (tournament.endedAt === null) continue;
-      const date = Number.isFinite(tournament.endedAt) ? localDate(new Date(tournament.endedAt)) : tournament.date;
-      const day = days.get(date) || { date, change: 0, count: 0 };
-      day.change += tournament.payout - tournament.buyIn;
-      day.count += 1;
-      days.set(date, day);
-    }
-  }
+  const results = sessions.flatMap((session) => (session.tournaments || [])
+    .filter((record) => record.endedAt !== null)
+    .map((record) => ({
+      record,
+      finished: record.endedAt ?? new Date(`${record.date}T${record.time || "00:00"}`).getTime(),
+    })))
+    .sort((a, b) => a.finished - b.finished || (a.record.createdAt || 0) - (b.record.createdAt || 0)
+      || String(a.record.id).localeCompare(String(b.record.id)));
   let profit = 0;
   return [
-    { date: "", change: 0, profit: 0, count: 0 },
-    ...[...days.values()].sort((first, second) => first.date.localeCompare(second.date)).map((day) => {
-      profit += day.change;
-      return { ...day, profit };
+    { index: 0, change: 0, profit: 0 },
+    ...results.map(({ record }, index) => {
+      const change = record.payout - record.buyIn;
+      profit += change;
+      return { index: index + 1, change, profit };
     }),
   ];
 }

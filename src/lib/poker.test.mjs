@@ -34,7 +34,7 @@ test("global withdrawals cannot overdraw the remaining balance after prior withd
   assert.throws(() => poker.addDashboardWithdrawal(sessions, previous, { ...record, date: "2026-02-30" }), /valid withdrawal date/);
 });
 
-test("tournament profit chart uses completed results across sessions and groups them by finish day", () => {
+test("tournament profit chart plots each completed result across sessions in finish order", () => {
   const sessions = [{
     startingBankroll: 10000,
     withdrawals: [{ amount: 1000, date: "2026-12-06" }],
@@ -49,9 +49,10 @@ test("tournament profit chart uses completed results across sessions and groups 
     ],
   }];
   assert.deepEqual(poker.buildTournamentProfitTimeline(sessions), [
-    { date: "", change: 0, profit: 0, count: 0 },
-    { date: "2026-12-03", change: -1000, profit: -1000, count: 1 },
-    { date: "2026-12-05", change: 2500, profit: 1500, count: 2 },
+    { index: 0, change: 0, profit: 0 },
+    { index: 1, change: -1000, profit: -1000 },
+    { index: 2, change: -500, profit: -1500 },
+    { index: 3, change: 3000, profit: 1500 },
   ]);
   assert.equal(poker.buildTournamentProfitTimeline([{ tournaments: [sessions[0].tournaments[1]] }]).length, 1);
 });

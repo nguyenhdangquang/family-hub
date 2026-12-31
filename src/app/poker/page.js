@@ -1,27 +1,29 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { collection, deleteDoc, doc, onSnapshot, runTransaction, setDoc } from "firebase/firestore";
+import { collection, doc, getDocsFromServer, increment, onSnapshot, runTransaction, writeBatch } from "firebase/firestore";
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { ArrowDownToLine, ArrowRight, ArrowUpToLine, CalendarDays, Check, ChevronDown, ChevronRight, Flag, GripVertical, Layers, LoaderCircle, Pencil, Plus, Spade, Target, Trash2, Trophy, Ungroup, Wallet, X } from "lucide-react";
 import { db } from "@/lib/firebase";
 import { cn } from "@/lib/utils";
-import { addWithdrawal, finishTournament, formatMoney, formatPlayDuration, groupTournamentHistory, mergeableTournamentDates, mergeTournamentHistory, parseMoney, reorderTournamentHistory, sortTournamentHistory, startTournament, summarizeSession, totalDeposits, unmergeTournamentHistory, validatePlayTime } from "@/lib/poker.mjs";
+import { addDashboardWithdrawal, createDashboardWithdrawal, finishTournament, formatMoney, formatPlayDuration, groupTournamentHistory, mergeableTournamentDates, mergeTournamentHistory, parseMoney, reorderTournamentHistory, sortTournamentHistory, startTournament, summarizeDashboardWithdrawals, summarizeSession, totalDeposits, unmergeTournamentHistory, validatePlayTime } from "@/lib/poker.mjs";
 import PokerProgress, { BankrollProgress } from "@/components/PokerProgress";
 
 const inputClass = "w-full min-w-0 rounded-lg border border-border bg-white px-3 py-2.5 text-sm outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100";
 const actionClass = "inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-colors disabled:opacity-50 disabled:pointer-events-none";
 const iconClass = "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-secondary hover:bg-muted hover:text-foreground disabled:opacity-40";
 const sessionCollection = "poker_sessions";
+const withdrawalLedger = doc(db, "poker_overview", "withdrawals");
+const detailCardClass = "min-w-0 rounded-xl border border-sky-100 bg-white p-4 shadow-sm sm:p-5";
 
 function today() {
   const date = new Date();
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-function Modal({ title, children, onClose, busy, destructive = false }) {
+function Modal({ title, children, onClose, busy, destructive = false, drawer = false }) {
   const dialogRef = useRef(null);
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -34,11 +36,15 @@ function Modal({ title, children, onClose, busy, destructive = false }) {
       document.body.style.overflow = previousOverflow;
     };
   }, []);
+  function closeDialog() {
+    dialogRef.current.close();
+    onClose();
+  }
   return (
-    <dialog ref={dialogRef} role={destructive ? "alertdialog" : "dialog"} aria-labelledby="poker-dialog-title" aria-describedby={destructive ? "poker-delete-description" : undefined} aria-busy={busy} onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }} className="fixed inset-0 m-auto max-h-[85dvh] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-lg border border-border bg-white p-0 text-foreground shadow-2xl backdrop:bg-black/40 backdrop:backdrop-blur-sm">
-      <header className="flex items-center justify-between gap-3 border-b border-border bg-muted/50 px-5 py-4 sm:px-6">
+    <dialog ref={dialogRef} role={destructive ? "alertdialog" : "dialog"} aria-labelledby="poker-dialog-title" aria-describedby={destructive ? "poker-delete-description" : undefined} aria-busy={busy} onCancel={(event) => { event.preventDefault(); if (!busy) closeDialog(); }} className={cn("fixed max-w-md overflow-y-auto border border-border bg-white p-0 text-foreground shadow-2xl backdrop:bg-black/40 backdrop:backdrop-blur-sm", drawer ? "poker-withdrawal-drawer inset-y-0 right-0 left-auto m-0 h-dvh max-h-dvh w-full rounded-l-lg" : "inset-0 m-auto max-h-[85dvh] w-[calc(100%-2rem)] rounded-lg")}>
+      <header className={cn("flex items-center justify-between gap-3 border-b border-border bg-muted/50 px-5 py-4 sm:px-6", drawer && "sticky top-0 z-10 bg-white")}>
         <h2 id="poker-dialog-title" className="min-w-0 break-words text-lg font-semibold">{title}</h2>
-        <button type="button" title="Close dialog" aria-label="Close dialog" className={cn(iconClass, "border border-border bg-white")} onClick={onClose} disabled={busy}><X size={18} /></button>
+        <button type="button" title="Close dialog" aria-label="Close dialog" className={cn(iconClass, "border border-border bg-white")} onClick={closeDialog} disabled={busy}><X size={18} /></button>
       </header>
       <div className="p-5 sm:p-6">{children}</div>
     </dialog>
@@ -74,7 +80,10 @@ export default function PokerPage() {
   const [selectedId, setSelectedId] = useState(null);
   const [sessionForm, setSessionForm] = useState(null);
   const [tournamentForm, setTournamentForm] = useState(null);
-  const [withdrawalForm, setWithdrawalForm] = useState(null);
+  const [withdrawalAmount, setWithdrawalAmount] = useState(null);
+  const [withdrawalHistoryOpen, setWithdrawalHistoryOpen] = useState(false);
+  const [globalWithdrawals, setGlobalWithdrawals] = useState(null);
+  const [ledgerError, setLedgerError] = useState("");
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
@@ -90,21 +99,39 @@ export default function PokerPage() {
     setLoaded(true);
   }), []);
 
+  useEffect(() => onSnapshot(withdrawalLedger, (snapshot) => {
+    setGlobalWithdrawals(snapshot.data()?.withdrawals || []);
+    setLedgerError("");
+  }, () => {
+    setGlobalWithdrawals(null);
+    setLedgerError("Could not load dashboard withdrawals. Check your connection and Firestore permissions.");
+  }), []);
+
   const summaries = sessions.map((session) => ({ ...session, summary: summarizeSession(session, session.tournaments || []) }));
   const selected = summaries.find((session) => session.id === selectedId) || summaries[0];
   const totals = summaries.reduce((total, session) => ({
-    balance: total.balance + session.summary.balance,
     net: total.net + session.summary.net,
-    withdrawn: total.withdrawn + session.summary.withdrawn,
     count: total.count + session.summary.count,
     completed: total.completed + Number(session.summary.balance >= session.targetBankroll),
-  }), { balance: 0, net: 0, withdrawn: 0, count: 0, completed: 0 });
+  }), { net: 0, count: 0, completed: 0 });
+  const dashboardWithdrawals = globalWithdrawals === null ? null : summarizeDashboardWithdrawals(sessions, globalWithdrawals);
   const tournaments = sortTournamentHistory(selected?.tournaments || []);
   const historyGroups = groupTournamentHistory(tournaments);
   const mergeableDates = mergeableTournamentDates(tournaments);
   const selectedTournaments = selection.sessionId === selected?.id ? tournaments.filter((tournament) => selection.ids.includes(tournament.id) && !tournament.mergeGroupId) : [];
-  const withdrawals = [...(selected?.withdrawals || [])].sort((first, second) => second.date.localeCompare(first.date) || (second.time || "").localeCompare(first.time || "") || second.createdAt - first.createdAt);
-  const withdrawalSession = summaries.find((session) => session.id === withdrawalForm?.sessionId);
+  const mergeDate = selectedTournaments.length > 0 && mergeableDates.some(({ date }) => date === selection.date) ? selection.date : "";
+
+  function openWithdrawalForm(event) {
+    event.currentTarget.focus();
+    setError("");
+    setNotice("");
+    setWithdrawalAmount("");
+  }
+
+  function openWithdrawalHistory(event) {
+    event.currentTarget.focus();
+    setWithdrawalHistoryOpen(true);
+  }
 
   function openSession(session) {
     setError("");
@@ -136,7 +163,10 @@ export default function PokerPage() {
         });
       } else {
         const reference = doc(collection(db, sessionCollection));
-        await setDoc(reference, { ...values, createdAt: Date.now(), tournaments: [], withdrawals: [] });
+        const batch = writeBatch(db);
+        batch.set(reference, { ...values, createdAt: Date.now(), tournaments: [], withdrawals: [] });
+        batch.set(withdrawalLedger, { sessionRosterVersion: increment(1) }, { merge: true });
+        await batch.commit();
         setSelectedId(reference.id);
       }
       setSessionForm(null);
@@ -181,7 +211,7 @@ export default function PokerPage() {
         ? unmergeTournamentHistory(records, groupId)
         : mergeTournamentHistory(records, selectedTournaments.map((tournament) => tournament.id), newGroupId));
       setSelection({ sessionId: selected.id, ids: [] });
-      setNotice(groupId ? "Tournaments unmerged." : "Tournaments merged.");
+        setNotice(groupId ? "Tournaments unmerged." : "Tournaments merged.");
     } catch (failure) {
       setError(failure.code ? "Tournament group could not be saved. Check your connection and Firestore permissions." : failure.message);
     } finally {
@@ -228,25 +258,25 @@ export default function PokerPage() {
 
   async function saveWithdrawal(event) {
     event.preventDefault();
+    const dialog = event.currentTarget.closest("dialog");
     setError("");
     setSaving(true);
     try {
-      validatePlayTime(withdrawalForm.time);
-      const record = {
-        id: crypto.randomUUID(),
-        amount: parseMoney(withdrawalForm.amount),
-        date: withdrawalForm.date,
-        time: withdrawalForm.time,
-        note: withdrawalForm.note.trim(),
-        createdAt: Date.now(),
-      };
-      const reference = doc(db, sessionCollection, withdrawalForm.sessionId);
+      const record = createDashboardWithdrawal({ id: crypto.randomUUID(), amount: withdrawalAmount });
       await runTransaction(db, async (transaction) => {
-        const current = await transaction.get(reference);
-        if (!current.exists()) throw new Error("This session no longer exists.");
-        transaction.update(reference, { withdrawals: addWithdrawal(current.data(), record) });
+        // Session creation and deletion also update the ledger, so a roster change forces a retry.
+        const ledger = await transaction.get(withdrawalLedger);
+        const roster = await getDocsFromServer(collection(db, sessionCollection));
+        const currentSessions = await Promise.all(roster.docs.map((session) => transaction.get(session.ref)));
+        const withdrawals = addDashboardWithdrawal(
+          currentSessions.filter((session) => session.exists()).map((session) => session.data()),
+          ledger.data()?.withdrawals || [],
+          record,
+        );
+        transaction.set(withdrawalLedger, { withdrawals }, { merge: true });
       });
-      setWithdrawalForm(null);
+      dialog?.close();
+      setWithdrawalAmount(null);
       setNotice("Withdrawal recorded.");
     } catch (failure) {
       setError(failure.code ? "Withdrawal could not be saved. Check your connection and Firestore permissions." : failure.message);
@@ -266,7 +296,12 @@ export default function PokerPage() {
     setError("");
     try {
       if (deleteTarget.tournament) await updateTournaments(deleteTarget.sessionId, (records) => records.filter((entry) => entry.id !== deleteTarget.tournament.id));
-      else await deleteDoc(doc(db, sessionCollection, deleteTarget.sessionId));
+      else {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, sessionCollection, deleteTarget.sessionId));
+        batch.set(withdrawalLedger, { sessionRosterVersion: increment(1) }, { merge: true });
+        await batch.commit();
+      }
       setNotice(deleteTarget.tournament ? "Tournament deleted." : "Session deleted.");
       setDeleteTarget(null);
     } catch {
@@ -284,7 +319,7 @@ export default function PokerPage() {
   function renderTournament(tournament) {
     const checked = selectedTournaments.some((entry) => entry.id === tournament.id);
     const differentDate = selectedTournaments.length > 0 && selectedTournaments[0].date !== tournament.date;
-    return <SortableTournament key={tournament.id} tournament={tournament} disabled={saving || tournaments.length < 2 || Boolean(tournament.mergeGroupId)} selection={!tournament.mergeGroupId && <input type="checkbox" aria-label={`Select ${tournament.name} on ${tournament.date} for merging`} title={differentDate ? "Select tournaments from the same date" : "Select for merging"} checked={checked} disabled={saving || (!checked && differentDate)} onChange={(event) => setSelection({ sessionId: selected.id, ids: event.target.checked ? [...selectedTournaments.map((entry) => entry.id), tournament.id] : selectedTournaments.filter((entry) => entry.id !== tournament.id).map((entry) => entry.id) })} className="h-4 w-4 shrink-0 accent-rose-600" />}>
+    return <SortableTournament key={tournament.id} tournament={tournament} disabled={saving || tournaments.length < 2 || Boolean(tournament.mergeGroupId)} selection={!tournament.mergeGroupId && <input type="checkbox" aria-label={`Select ${tournament.name} on ${tournament.date} for merging`} title={differentDate ? "Select tournaments from the same date" : "Select for merging"} checked={checked} disabled={saving || (!checked && differentDate)} onChange={(event) => setSelection({ sessionId: selected.id, date: mergeDate, ids: event.target.checked ? [...selectedTournaments.map((entry) => entry.id), tournament.id] : selectedTournaments.filter((entry) => entry.id !== tournament.id).map((entry) => entry.id) })} className="h-4 w-4 shrink-0 accent-rose-600" />}>
       <div className="min-w-0">
         <h4 className="break-words text-sm font-semibold">{tournament.name}</h4>
         {Number.isFinite(tournament.startedAt) ? <div className="mt-1 space-y-1 text-xs text-secondary">
@@ -319,18 +354,31 @@ export default function PokerPage() {
       <div className="mx-auto max-w-7xl space-y-7 px-4 py-7 sm:px-6">
         <div role="status" aria-live="polite" className="text-sm text-emerald-700">{notice}</div>
         {loadError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{loadError}<button type="button" onClick={() => window.location.reload()} className="ml-3 underline">Retry</button></div>}
-        {error && !sessionForm && !tournamentForm && !withdrawalForm && !deleteTarget && <p role="alert" className="text-sm text-rose-700">{error}</p>}
+        {ledgerError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{ledgerError}<button type="button" onClick={() => window.location.reload()} className="ml-3 underline">Retry</button></div>}
+        {error && !sessionForm && !tournamentForm && withdrawalAmount === null && !deleteTarget && <p role="alert" className="text-sm text-rose-700">{error}</p>}
 
         {!loaded ? <div role="status" className="flex items-center justify-center gap-3 py-24 text-secondary"><LoaderCircle className="animate-spin" size={20} />Loading sessions...</div> : !loadError && <>
-          <section aria-label="Bankroll overview" className="sticky top-0 z-30 -mx-4 grid grid-cols-2 gap-x-4 gap-y-3 border-b border-border bg-background px-4 py-3 sm:-mx-6 sm:px-6 lg:grid-cols-6">
-            {[
-              { label: "Total bankroll", value: formatMoney(totals.balance), icon: Wallet },
-              { label: "Total deposits", value: formatMoney(totalDeposits(sessions)), icon: ArrowUpToLine },
-              { label: "Net profit", value: <Net amount={totals.net} />, icon: Trophy },
-              { label: "Total withdrawn", value: formatMoney(totals.withdrawn), icon: ArrowDownToLine },
-              { label: "Tournaments", value: totals.count, icon: Spade },
-              { label: "Targets reached", value: `${totals.completed} / ${sessions.length}`, icon: Flag },
-            ].map(({ label, value, icon: Icon }) => <div key={label} className="min-w-0"><div className="mb-2 flex items-center gap-2 text-xs font-medium text-secondary"><Icon size={15} />{label}</div><div className="break-words text-xl font-semibold tabular-nums sm:text-2xl">{value}</div></div>)}
+          <section aria-label="Bankroll overview" className="space-y-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              {[
+                { label: "Total bankroll", value: dashboardWithdrawals ? formatMoney(dashboardWithdrawals.balance) : "--", icon: Wallet },
+                { label: "Total deposits", value: formatMoney(totalDeposits(sessions)), icon: ArrowUpToLine },
+                { label: "Net profit", value: <Net amount={totals.net} />, icon: Trophy },
+                { label: "Total withdrawn", value: dashboardWithdrawals ? formatMoney(dashboardWithdrawals.withdrawn) : "--", icon: ArrowDownToLine, actions: <>
+                  <button type="button" aria-haspopup="dialog" onClick={openWithdrawalForm} className={cn(actionClass, "min-h-8 border border-sky-100 px-2 py-1 text-xs text-sky-800 hover:bg-sky-50")}>Withdraw</button>
+                  <button type="button" aria-haspopup="dialog" onClick={openWithdrawalHistory} className={cn(actionClass, "min-h-8 px-2 py-1 text-xs text-sky-800 hover:bg-sky-50")}>History</button>
+                </> },
+                { label: "Tournaments", value: totals.count, icon: Spade },
+                { label: "Targets reached", value: `${totals.completed} / ${sessions.length}`, icon: Flag },
+              ].map(({ label, value, icon: Icon, actions }) => (
+                <div key={label} className={cn(detailCardClass, "p-3 sm:p-3")}>
+                  <span className="mb-2 flex items-center gap-2 text-xs font-medium text-secondary"><Icon size={15} aria-hidden="true" />{label}</span>
+                  <span className="block break-words text-xl font-semibold tabular-nums sm:text-2xl">{value}</span>
+                  {actions && <div className="mt-2 flex flex-wrap gap-1">{actions}</div>}
+                </div>
+              ))}
+            </div>
+            <PokerProgress sessions={sessions} />
           </section>
 
           {sessions.length === 0 ? <section className="flex flex-col items-center gap-4 py-16 text-center"><Target size={38} className="text-rose-500" /><h2 className="text-xl font-semibold">No bankroll sessions yet</h2><button type="button" onClick={() => openSession()} className={cn(actionClass, "bg-rose-600 text-white hover:bg-rose-700")}><Plus size={17} />Create session</button></section> : <div className="grid items-start gap-8 lg:grid-cols-[280px_minmax(0,1fr)]">
@@ -346,8 +394,8 @@ export default function PokerPage() {
               </div>
             </aside>
 
-            <section aria-label="Selected session" className="min-w-0 space-y-6">
-              <div className="border-b border-border pb-6">
+            <section aria-label="Selected session" className="min-w-0 space-y-4 rounded-2xl border border-sky-200 bg-linear-to-br from-white to-[#D7EFFF] p-3 sm:p-5">
+              <div className={detailCardClass}>
                 <div className="mb-4 flex items-start justify-between gap-2">
                   <div className="min-w-0"><p className="mb-1 text-xs font-semibold uppercase text-secondary">Bankroll roadmap</p><h2 className="break-words text-xl font-semibold">{selected.name}</h2></div>
                   <div className="flex shrink-0"><button type="button" className={iconClass} aria-label="Edit session" title="Edit session" onClick={() => openSession(selected)} disabled={saving}><Pencil size={17} /></button><button type="button" className={cn(iconClass, "hover:text-rose-600")} aria-label="Delete session" title="Delete session" disabled={saving} onClick={() => removeEntry()}><Trash2 size={17} /></button></div>
@@ -355,26 +403,32 @@ export default function PokerPage() {
                 <div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs text-secondary">Current bankroll</p><p className="break-words text-3xl font-semibold tabular-nums">{formatMoney(selected.summary.balance)}</p></div><div className="text-right text-sm"><p className="text-secondary">Target</p><p className="font-semibold tabular-nums">{formatMoney(selected.targetBankroll)}</p></div></div>
                 <BankrollProgress key={selected.id} label="Progress toward bankroll target" value={selected.summary.progress} className="my-3 h-2.5 w-full" />
                 <div className="flex flex-wrap justify-between gap-2 text-xs text-secondary"><span>Started at {formatMoney(selected.startingBankroll)}</span><span className="flex items-center gap-1">{selected.summary.remaining === 0 ? <><Check size={14} />Target reached</> : `${formatMoney(selected.summary.remaining)} to target`} ({Math.floor(selected.summary.progress)}%)</span></div>
-                <dl className="mt-5 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4"><div><dt className="text-xs text-secondary">Total buy-ins</dt><dd className="mt-1 break-words font-medium tabular-nums">{formatMoney(selected.summary.buyIns)}</dd></div><div><dt className="text-xs text-secondary">Total payouts</dt><dd className="mt-1 break-words font-medium tabular-nums">{formatMoney(selected.summary.payouts)}</dd></div><div><dt className="text-xs text-secondary">Net profit</dt><dd className="mt-1 break-words font-medium"><Net amount={selected.summary.net} /></dd></div><div><dt className="text-xs text-secondary">Total withdrawn</dt><dd className="mt-1 break-words font-medium tabular-nums">{formatMoney(selected.summary.withdrawn)}</dd></div></dl>
+                <dl className="mt-5 grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
+                  <div className="rounded-lg border border-sky-100 bg-sky-50/50 p-3"><dt className="text-xs text-secondary">Total buy-ins</dt><dd className="mt-1 break-words font-medium tabular-nums">{formatMoney(selected.summary.buyIns)}</dd></div>
+                  <div className="rounded-lg border border-sky-100 bg-sky-50/50 p-3"><dt className="text-xs text-secondary">Total payouts</dt><dd className="mt-1 break-words font-medium tabular-nums">{formatMoney(selected.summary.payouts)}</dd></div>
+                  <div className="rounded-lg border border-sky-100 bg-sky-50/50 p-3"><dt className="text-xs text-secondary">Net profit</dt><dd className="mt-1 break-words font-medium"><Net amount={selected.summary.net} /></dd></div>
+                </dl>
               </div>
 
-              <PokerProgress key={selected.id} session={selected} />
-
-              <section aria-label="Withdrawal history">
+              <div className={detailCardClass}>
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                  <h3 className="font-semibold">Withdrawal history <span className="ml-1 text-sm font-normal text-secondary">({withdrawals.length})</span></h3>
-                  <button type="button" disabled={saving || selected.summary.balance <= 0} onClick={() => { setError(""); setWithdrawalForm({ sessionId: selected.id, amount: "", date: today(), time: "", note: "" }); }} className={cn(actionClass, "border border-border bg-white hover:bg-muted")}><ArrowDownToLine size={16} />Withdraw</button>
+                  <h3 className="font-semibold">Tournament history <span className="ml-1 text-sm font-normal text-secondary">({tournaments.length})</span></h3>
+                  <div className="flex max-w-full flex-wrap gap-2">
+                    <div className="relative max-w-full">
+                      <CalendarDays size={16} aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-secondary" />
+                      <select aria-label="Select all tournaments by date" value={mergeDate} disabled={saving || mergeableDates.length === 0} onChange={(event) => {
+                        const date = mergeableDates.find((entry) => entry.date === event.target.value);
+                        setSelection({ sessionId: selected.id, date: date?.date, ids: date?.ids || [] });
+                      }} className={cn(actionClass, "max-w-full appearance-none border border-border bg-white pl-10 pr-10 text-left hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-500")}>
+                        <option value="">{mergeDate ? "Clear date selection" : "Select all by date"}</option>
+                        {mergeableDates.map(({ date, ids }) => <option key={date} value={date}>{new Date(`${date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })} ({ids.length})</option>)}
+                      </select>
+                      <ChevronDown size={16} aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-secondary" />
+                    </div>
+                    <button type="button" onClick={() => changeTournamentGroup()} disabled={saving || selectedTournaments.length < 2} className={cn(actionClass, "border border-border bg-white hover:bg-muted")}><Layers size={16} />Merge{selectedTournaments.length > 0 && ` (${selectedTournaments.length})`}</button>
+                    <button type="button" onClick={() => openTournament()} disabled={saving} className={cn(actionClass, "border border-border bg-white hover:bg-muted")}><Plus size={16} />Quick add</button>
+                  </div>
                 </div>
-                {withdrawals.length === 0 ? <p className="border-y border-dashed border-border py-6 text-center text-sm text-secondary">No withdrawals yet.</p> : <ol className="divide-y divide-border border-y border-border">
-                  {withdrawals.map((withdrawal) => <li key={withdrawal.id} className="flex items-start justify-between gap-4 py-4">
-                    <div className="min-w-0"><time dateTime={withdrawal.time ? `${withdrawal.date}T${withdrawal.time}` : withdrawal.date} className="text-sm font-medium">{new Date(`${withdrawal.date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}{withdrawal.time && ` at ${withdrawal.time}`}</time>{withdrawal.note && <p className="mt-1 break-words text-sm text-secondary">{withdrawal.note}</p>}</div>
-                    <span className="min-w-0 break-words text-right text-sm font-semibold tabular-nums">-{formatMoney(withdrawal.amount)}</span>
-                  </li>)}
-                </ol>}
-              </section>
-
-              <div>
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><h3 className="font-semibold">Tournament history <span className="ml-1 text-sm font-normal text-secondary">({tournaments.length})</span></h3><div className="flex max-w-full flex-wrap gap-2"><div className="relative max-w-full"><CalendarDays size={16} aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-secondary" /><select aria-label="Select all tournaments by date" value="" disabled={saving || mergeableDates.length === 0} onChange={(event) => { const date = mergeableDates.find((entry) => entry.date === event.target.value); if (date) setSelection({ sessionId: selected.id, ids: date.ids }); }} className={cn(actionClass, "max-w-full appearance-none border border-border bg-white pl-10 pr-10 text-left hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-500")}><option value="">Select all by date</option>{mergeableDates.map(({ date, ids }) => <option key={date} value={date}>{new Date(`${date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })} ({ids.length})</option>)}</select><ChevronDown size={16} aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-secondary" /></div><button type="button" onClick={() => changeTournamentGroup()} disabled={saving || selectedTournaments.length < 2} className={cn(actionClass, "border border-border bg-white hover:bg-muted")}><Layers size={16} />Merge{selectedTournaments.length > 0 && ` (${selectedTournaments.length})`}</button><button type="button" onClick={() => openTournament()} disabled={saving} className={cn(actionClass, "border border-border bg-white hover:bg-muted")}><Plus size={16} />Quick add</button></div></div>
                 {tournaments.length === 0 ? <div className="border-y border-dashed border-border py-12 text-center text-sm text-secondary">No tournament results yet.</div> : <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleTournamentDragEnd}><SortableContext items={tournaments.map((tournament) => tournament.id)} strategy={verticalListSortingStrategy}><div className="divide-y divide-border border-y border-border">
                   {historyGroups.map((group) => group.id ? <div key={`group-${group.id}`} className="bg-muted/30 px-3 py-4 sm:px-4">
                     <div className="flex items-start justify-between gap-2"><div className="min-w-0"><h4 className="text-sm font-semibold">{new Date(`${group.date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}</h4><p className="mt-1 text-xs text-secondary">{group.records.length} {group.records.length === 1 ? "tournament" : "tournaments"}{group.records.some((record) => record.endedAt === null) && " · Payouts pending"}</p></div><button type="button" className={iconClass} title="Unmerge tournaments" aria-label={`Unmerge tournaments on ${group.date}`} disabled={saving} onClick={() => changeTournamentGroup(group.id)}><Ungroup size={17} /></button></div>
@@ -388,16 +442,26 @@ export default function PokerPage() {
         </>}
       </div>
 
-      {withdrawalForm && <Modal title="Withdraw from bankroll" busy={saving} onClose={() => setWithdrawalForm(null)}>
+      {withdrawalAmount !== null && <Modal title="Withdraw" busy={saving} onClose={() => { setWithdrawalAmount(null); setError(""); }}>
         <form onSubmit={saveWithdrawal} className="space-y-4">
-          <dl className="flex flex-wrap justify-between gap-2 border-b border-border pb-3 text-sm"><dt className="text-secondary">Available bankroll</dt><dd className="font-semibold tabular-nums">{withdrawalSession ? formatMoney(withdrawalSession.summary.balance) : "--"}</dd></dl>
-          <Field label="Withdrawal amount ($)"><MoneyInput min="0.01" max={withdrawalSession ? (Math.max(0, withdrawalSession.summary.balance) / 100).toFixed(2) : "0"} value={withdrawalForm.amount} onChange={(amount) => setWithdrawalForm({ ...withdrawalForm, amount })} /></Field>
-          <Field label="Withdrawal date"><input type="date" className={inputClass} required value={withdrawalForm.date} onChange={(event) => setWithdrawalForm({ ...withdrawalForm, date: event.target.value })} /></Field>
-          <Field label="Withdrawal time (optional)"><input type="time" className={inputClass} value={withdrawalForm.time} onChange={(event) => setWithdrawalForm({ ...withdrawalForm, time: event.target.value })} /></Field>
-          <Field label="Note (optional)"><input className={inputClass} maxLength={200} value={withdrawalForm.note} onChange={(event) => setWithdrawalForm({ ...withdrawalForm, note: event.target.value })} /></Field>
+          <Field label="Withdrawal amount ($)"><MoneyInput min="0.01" max={(Math.max(0, dashboardWithdrawals?.balance ?? 0) / 100).toFixed(2)} value={withdrawalAmount} onChange={setWithdrawalAmount} /></Field>
           {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
-          <div className="flex flex-wrap justify-end gap-2 pt-2"><button type="button" disabled={saving} onClick={() => setWithdrawalForm(null)} className={cn(actionClass, "hover:bg-muted")}>Cancel</button><button disabled={saving || !withdrawalSession} className={cn(actionClass, "bg-rose-600 text-white hover:bg-rose-700")}>{saving ? <LoaderCircle size={16} className="animate-spin" /> : <ArrowDownToLine size={16} />}Record withdrawal</button></div>
+          {ledgerError && <p role="alert" className="text-sm text-rose-700">{ledgerError}</p>}
+          {!dashboardWithdrawals && !ledgerError && <p role="status" className="text-sm text-secondary">Loading available bankroll...</p>}
+          {dashboardWithdrawals && dashboardWithdrawals.balance <= 0 && <p className="text-sm text-secondary">There is no available bankroll to withdraw.</p>}
+          <div className="flex justify-end"><button disabled={saving || !dashboardWithdrawals || dashboardWithdrawals.balance <= 0} className={cn(actionClass, "bg-rose-600 text-white hover:bg-rose-700")}>{saving ? <LoaderCircle size={16} className="animate-spin" /> : <ArrowDownToLine size={16} />}Record withdrawal</button></div>
         </form>
+      </Modal>}
+
+      {withdrawalHistoryOpen && <Modal title="Withdrawal history" drawer onClose={() => setWithdrawalHistoryOpen(false)}>
+        {ledgerError ? <p role="alert" className="text-sm text-rose-700">{ledgerError}</p> : !dashboardWithdrawals ? <p role="status" className="text-sm text-secondary">Loading withdrawals...</p> : dashboardWithdrawals.history.length === 0 ? <p className="text-sm text-secondary">No withdrawals yet.</p> : (
+          <ol className="divide-y divide-border">
+            {dashboardWithdrawals.history.map((withdrawal) => <li key={`${withdrawal.sessionId || "overview"}-${withdrawal.id}`} className="flex items-start justify-between gap-4 py-4">
+              <time dateTime={withdrawal.time ? `${withdrawal.date}T${withdrawal.time}` : withdrawal.date} className="text-sm font-medium">{new Date(`${withdrawal.date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}{withdrawal.time && ` at ${withdrawal.time}`}</time>
+              <span className="min-w-0 break-words text-right text-sm font-semibold tabular-nums">{formatMoney(-withdrawal.amount)}</span>
+            </li>)}
+          </ol>
+        )}
       </Modal>}
 
       {deleteTarget && <Modal title={deleteTarget.tournament ? "Delete tournament?" : "Delete session?"} destructive busy={saving} onClose={() => setDeleteTarget(null)}>

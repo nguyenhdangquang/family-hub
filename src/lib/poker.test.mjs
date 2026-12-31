@@ -3,6 +3,59 @@ import assert from "node:assert/strict";
 import { parseMoney, summarizeSession, formatMoney, addWithdrawal, buildBankrollTimeline, validatePlayTime } from "./poker.mjs";
 import * as poker from "./poker.mjs";
 
+test("withdrawals record the submitted amount and local date and time automatically", () => {
+  const now = new Date(2027, 0, 1, 0, 5, 42).getTime();
+  assert.deepEqual(poker.createDashboardWithdrawal({ id: "new", amount: "12.50" }, now), {
+    id: "new", amount: 1250, date: "2027-01-01", time: "00:05", createdAt: now,
+  });
+});
+
+test("dashboard withdrawal totals deduct global records once and retain dated legacy history", () => {
+  const legacy = { id: "legacy", amount: 1000, date: "2026-12-04", time: "18:00" };
+  const global = { id: "global", amount: 2000, date: "2026-12-04", time: "19:00" };
+  const sessions = [
+    { id: "first", name: "Evening", startingBankroll: 10000, withdrawals: [legacy] },
+    { id: "second", startingBankroll: 5000, tournaments: [{ buyIn: 500, payout: 3000 }] },
+  ];
+  const overview = poker.summarizeDashboardWithdrawals(sessions, [global]);
+  assert.equal(overview.balance, 14500);
+  assert.equal(overview.withdrawn, 3000);
+  assert.deepEqual(overview.history.map(({ id, sessionName }) => [id, sessionName]), [["global", undefined], ["legacy", "Evening"]]);
+  assert.equal(summarizeSession(sessions[0]).balance, 9000);
+});
+
+test("global withdrawals cannot overdraw the remaining balance after prior withdrawals", () => {
+  const sessions = [{ startingBankroll: 10000, withdrawals: [{ amount: 3000 }] }];
+  const previous = [{ amount: 2000 }];
+  const record = { id: "new", amount: 5000, date: "2026-12-04" };
+  assert.deepEqual(poker.addDashboardWithdrawal(sessions, previous, record), [...previous, record]);
+  assert.throws(() => poker.addDashboardWithdrawal(sessions, previous, { ...record, amount: 5001 }), /exceeds/);
+  assert.throws(() => poker.addDashboardWithdrawal(sessions, previous, { ...record, amount: 0 }), /greater than zero/);
+  assert.throws(() => poker.addDashboardWithdrawal(sessions, previous, { ...record, date: "2026-02-30" }), /valid withdrawal date/);
+});
+
+test("tournament profit chart uses completed results across sessions and groups them by finish day", () => {
+  const sessions = [{
+    startingBankroll: 10000,
+    withdrawals: [{ amount: 1000, date: "2026-12-06" }],
+    tournaments: [
+      { date: "2026-12-04", endedAt: new Date(2026, 11, 5, 1).getTime(), buyIn: 1000, payout: 4000, mergeGroupId: "group" },
+      { date: "2026-12-04", endedAt: null, buyIn: 9000, payout: 0, mergeGroupId: "group" },
+    ],
+  }, {
+    tournaments: [
+      { date: "2026-12-05", buyIn: 500, payout: 0 },
+      { date: "2026-12-03", buyIn: 1000, payout: 0 },
+    ],
+  }];
+  assert.deepEqual(poker.buildTournamentProfitTimeline(sessions), [
+    { date: "", change: 0, profit: 0, count: 0 },
+    { date: "2026-12-03", change: -1000, profit: -1000, count: 1 },
+    { date: "2026-12-05", change: 2500, profit: 1500, count: 2 },
+  ]);
+  assert.equal(poker.buildTournamentProfitTimeline([{ tournaments: [sessions[0].tournaments[1]] }]).length, 1);
+});
+
 test("quick date selection includes only unmerged tournaments on eligible dates", () => {
   const records = [
     { id: "old-1", date: "2026-12-04" },

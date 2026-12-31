@@ -49,9 +49,22 @@ body {
   to { transform: scaleX(1); }
 }
 
+.poker-withdrawal-drawer[open] {
+  animation: poker-drawer-enter 220ms ease-out;
+}
+
+@keyframes poker-drawer-enter {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .poker-progress-fill {
     animation: none;
     transition: none;
+  }
+
+  .poker-withdrawal-drawer[open] {
+    animation: none;
   }
 }

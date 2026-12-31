@@ -11,6 +11,14 @@ export function parseMoney(value) {
   return cents;
 }
 
+function localDate(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function localTime(date) {
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
 export function startTournament({ id, name = "", buyIn }, now = Date.now()) {
   const date = new Date(now);
   if (!Number.isFinite(date.getTime())) throw new Error("Enter a valid start time.");
@@ -19,8 +27,8 @@ export function startTournament({ id, name = "", buyIn }, now = Date.now()) {
     name: name.trim() || "Tournament",
     buyIn: parseMoney(buyIn),
     payout: 0,
-    date: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`,
-    time: `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`,
+    date: localDate(date),
+    time: localTime(date),
     createdAt: now,
     startedAt: now,
     endedAt: null,
@@ -134,18 +142,76 @@ export function totalDeposits(sessions) {
   return sessions.reduce((total, session) => total + session.startingBankroll, 0);
 }
 
-export function addWithdrawal(session, record) {
+function validateWithdrawal(record, balance) {
   if (!Number.isSafeInteger(record.amount) || record.amount <= 0) {
     throw new Error("Withdrawal must be greater than zero with up to two decimal places.");
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(record.date) || !Number.isFinite(Date.parse(`${record.date}T00:00:00Z`)) || new Date(`${record.date}T00:00:00Z`).toISOString().slice(0, 10) !== record.date) {
     throw new Error("Enter a valid withdrawal date.");
   }
-  const summary = summarizeSession(session, session.tournaments || []);
-  if (record.amount > summary.balance) {
+  if (record.amount > balance) {
     throw new Error("Withdrawal exceeds the available bankroll.");
   }
+}
+
+export function addWithdrawal(session, record) {
+  validateWithdrawal(record, summarizeSession(session, session.tournaments || []).balance);
   return [...(session.withdrawals || []), record];
+}
+
+function dashboardBankroll(sessions, withdrawals) {
+  return sessions.reduce((total, session) => total + summarizeSession(session, session.tournaments).balance, 0)
+    - withdrawals.reduce((total, withdrawal) => total + withdrawal.amount, 0);
+}
+
+export function createDashboardWithdrawal({ id, amount }, now = Date.now()) {
+  const date = new Date(now);
+  return { id, amount: parseMoney(amount), date: localDate(date), time: localTime(date), createdAt: now };
+}
+
+export function addDashboardWithdrawal(sessions, withdrawals, record) {
+  validateWithdrawal(record, dashboardBankroll(sessions, withdrawals));
+  validatePlayTime(record.time);
+  return [...withdrawals, record];
+}
+
+export function summarizeDashboardWithdrawals(sessions, withdrawals) {
+  const history = [
+    ...withdrawals,
+    ...sessions.flatMap((session) => (session.withdrawals || []).map((record) => ({
+      ...record, sessionId: session.id, sessionName: session.name,
+    }))),
+  ].sort((first, second) => second.date.localeCompare(first.date)
+    || (second.time || "").localeCompare(first.time || "")
+    || (second.createdAt || 0) - (first.createdAt || 0));
+
+  return {
+    balance: dashboardBankroll(sessions, withdrawals),
+    withdrawn: history.reduce((total, record) => total + record.amount, 0),
+    history,
+  };
+}
+
+export function buildTournamentProfitTimeline(sessions) {
+  const days = new Map();
+  for (const session of sessions) {
+    for (const tournament of session.tournaments || []) {
+      if (tournament.endedAt === null) continue;
+      const date = Number.isFinite(tournament.endedAt) ? localDate(new Date(tournament.endedAt)) : tournament.date;
+      const day = days.get(date) || { date, change: 0, count: 0 };
+      day.change += tournament.payout - tournament.buyIn;
+      day.count += 1;
+      days.set(date, day);
+    }
+  }
+  let profit = 0;
+  return [
+    { date: "", change: 0, profit: 0, count: 0 },
+    ...[...days.values()].sort((first, second) => first.date.localeCompare(second.date)).map((day) => {
+      profit += day.change;
+      return { ...day, profit };
+    }),
+  ];
 }
 
 export function validatePlayTime(time = "") {
